@@ -227,3 +227,27 @@ agrupamento (um artigo pertence a no máximo 1 cluster na Etapa 1).
 - O nome acessível do botão de favorito é o texto visível ("☆ Favoritar"
   / "★ Favorito") — `aria-label` divergente reprovou em
   `label-content-name-mismatch`.
+
+## Feed vazio: cluster de 1 (singleton)
+
+- Causa (2026-12-08, produção): a ingestão só criava cluster quando o
+  artigo tinha um par similar (Jaccard >= 0,85 em 48h); 284 artigos, 0
+  clusters, `/feed` vazio. A maior similaridade entre manchetes era 0,727.
+- Correção: todo artigo pertence a um cluster, mesmo sozinho (cluster de
+  1, representante = o próprio artigo), criado na inserção. O limiar de
+  similaridade NÃO mudou (0,85). A visibilidade continua decidida pelo
+  corte de relevância no `/feed` (`feed_cutoff` = 50); o cluster sozinho
+  não torna o artigo visível.
+- Backfill (`npm run backfill:clusters`): artigos acima do corte e sem
+  cluster ganham singleton; idempotente. Roda em TODO deploy, integrado
+  ao `src/migrate.ts` (o startCommand do Render é `node dist/migrate.js
+  && ...`), para pegar os artigos ingeridos entre o merge e o deploy.
+- Limitação: no backfill, dois artigos acima do corte, sem cluster e com
+  títulos similares ficam com singletons separados; o reagrupamento em
+  lote (`npm run cluster`) os une. Novas ingestões já agrupam pares no
+  momento da inserção.
+- Risco conhecido, fora desta correção: a classificação (`npm run
+  classify`) nunca rodou contra o banco de produção — sem `article_scores`
+  a relevância é 0 e o feed continua vazio mesmo com clusters. Em
+  produção, após o deploy desta correção, é preciso rodar a classificação
+  contra o banco remoto (ou automatizá-la) para o feed mostrar notícias.
