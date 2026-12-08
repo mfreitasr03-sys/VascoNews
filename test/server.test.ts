@@ -120,6 +120,32 @@ describe('API (pool mockado, sem banco real)', () => {
     expect(res.json().categories[0].slug).toBe('jogo');
   });
 
+  it('GET /categories (alias sem /api, Etapa 3) lista categorias', async () => {
+    const res = await app.inject({ method: 'GET', url: '/categories' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().categories[0].slug).toBe('jogo');
+  });
+
+  it('CORS: GET responde Access-Control-Allow-Origin * (Etapa 3)', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/feed',
+      headers: { origin: 'http://localhost:4173' },
+    });
+    expect(res.headers['access-control-allow-origin']).toBe('*');
+  });
+
+  it('CORS: OPTIONS responde 204 com os headers (Etapa 3)', async () => {
+    const res = await app.inject({
+      method: 'OPTIONS',
+      url: '/feed',
+      headers: { origin: 'http://localhost:4173' },
+    });
+    expect(res.statusCode).toBe(204);
+    expect(res.headers['access-control-allow-origin']).toBe('*');
+    expect(res.headers['access-control-allow-methods']).toContain('GET');
+  });
+
   it('GET /api/articles/:id retorna o artigo', async () => {
     const res = await app.inject({
       method: 'GET',
