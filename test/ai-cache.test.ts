@@ -1,0 +1,154 @@
+// ai-cache.test.ts — teste de integração REAL contra o Postgres local
+// (o mesmo banco da verificação: vasco_news, usuário vasco, porta 5432).
+//
+// Não usa mock: aplica a migration 002 (idempotente), grava e lê de
+// ai_cache e article_scores de verdade e limpa tudo no finally.
+// Se o banco não estiver acessível, o bloco é pulado com aviso (não falha
+// silenciosamente: o skip aparece no relatório do vitest).
+
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import pg from 'pg';
+import {
+  getCached,
+  putCached,
+  spentTodayUsd,
+  upsertScore,
+  replaceArticleCategories,
+  getExistingScore,
+} from '../src/intelligence/store.js';
+
+const DATABASE_URL =
+  process.env.DATABASE_URL ?? 'postgres://vasco:vasco@localhost:5432/vasco_news';
+
+async function probe(): Promise<boolean> {
+  const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
+  try {
+    await pool.query('SELECT 1');
+    return true;
+  } catch (err) {
+    console.warn(`ai-cache.test: Postgres indisponivel (${String(err)}); testes pulados`);
+    return false;
+  } finally {
+    await pool.end();
+  }
+}
+
+const dbAvailable = await probe();
+
+describe.skipIf(!dbAvailable)('ai_cache + article_scores (Postgres real)', () => {
+  let pool: pg.Pool;
+  let articleId: string;
+  let oldRelevance: number;
+  let oldCategories: string[];
+  // CHAR(64) no Postgres completa com espaços: o hash de teste precisa ter
+  // 64 caracteres, como um sha256 real, para a comparação ser exata.
+  const testHash = createHash('sha256').update(`test-etapa2-${Date.now()}`).digest('hex');
+
+  beforeAll(async () => {
+    pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
+    const migration = readFileSync(
+      path.resolve(process.cwd(), 'db', 'migrations', '002_intelligence.sql'),
+      'utf8',
+    );
+    await pool.query(migration);
+    const { rows } = await pool.query<{ id: string; relevance_score: string }>(
+      'SELECT id, relevance_score FROM articles ORDER BY published_at DESC LIMIT 1',
+    );
+    if (!rows[0]) throw new Error('banco sem artigos para o teste');
+    articleId = rows[0].id;
+    oldRelevance = Number(rows[0].relevance_score);
+    const cats = await pool.query<{ slug: string }>(
+      `SELECT c.slug FROM article_categories ac
+         JOIN categories c ON c.id = ac.category_id
+        WHERE ac.article_id = $1`,
+      [articleId],
+    );
+    oldCategories = cats.rows.map((r) => r.slug);
+  });
+
+  afterAll(async () => {
+    await pool.query('DELETE FROM ai_cache WHERE content_hash = $1', [testHash]);
+    await pool.query('DELETE FROM article_scores WHERE article_id = $1', [articleId]);
+    await pool.query('UPDATE articles SET relevance_score = $2 WHERE id = $1', [
+      articleId,
+      oldRelevance,
+    ]);
+    await pool.query('DELETE FROM article_categories WHERE article_id = $1', [articleId]);
+    for (const slug of oldCategories) {
+      await pool.query(
+        `INSERT INTO article_categories (article_id, category_id)
+         SELECT $1, id FROM categories WHERE slug = $2 ON CONFLICT DO NOTHING`,
+        [articleId, slug],
+      );
+    }
+    await pool.end();
+  });
+
+  it('putCached/getCached: grava e lê por hash (não reprocessa)', async () => {
+    const before = await getCached(pool, 'classify', testHash);
+    expect(before).toBeNull();
+    await putCached(
+      pool,
+      'classify',
+      testHash,
+      { relevance: 90, primaryCategory: 'jogo' },
+      'claude-haiku-5-5',
+      1000,
+      100,
+      0.00015,
+    );
+    const after = await getCached(pool, 'classify', testHash);
+    expect(after?.model).toBe('claude-haiku-5-5');
+    expect(after?.payload).toEqual({ relevance: 90, primaryCategory: 'jogo' });
+    expect(after?.cost_usd).toBeCloseTo(0.00015, 6);
+  });
+
+  it('segundo put com mesmo hash sobrescreve (ON CONFLICT), sem duplicar', async () => {
+    await putCached(pool, 'classify', testHash, { relevance: 10 }, 'mock', 0, 0, 0);
+    const { rows } = await pool.query(
+      'SELECT COUNT(*) AS n FROM ai_cache WHERE kind = $1 AND content_hash = $2',
+      ['classify', testHash],
+    );
+    expect(Number(rows[0].n)).toBe(1);
+  });
+
+  it('spentTodayUsd retorna número (soma do custo real do dia)', async () => {
+    const spent = await spentTodayUsd(pool);
+    expect(typeof spent).toBe('number');
+    expect(spent).toBeGreaterThanOrEqual(0);
+  });
+
+  it('upsertScore grava, espelha relevance_score em articles e getExistingScore lê', async () => {
+    await upsertScore(pool, {
+      article_id: articleId,
+      relevance_score: 90,
+      relevance_method: 'rules',
+      relevance_signals: ['title:vasco'],
+      primary_category: 'jogo',
+      secondary_categories: ['base'],
+      summary: 'Resumo de teste.',
+      content_hash: testHash,
+    });
+    const existing = await getExistingScore(pool, articleId);
+    expect(existing?.content_hash).toBe(testHash);
+    const { rows } = await pool.query<{ relevance_score: string }>(
+      'SELECT relevance_score FROM articles WHERE id = $1',
+      [articleId],
+    );
+    expect(Number(rows[0].relevance_score)).toBeCloseTo(0.9, 4);
+  });
+
+  it('replaceArticleCategories substitui pelas classificadas', async () => {
+    await replaceArticleCategories(pool, articleId, 'jogo', ['base']);
+    const { rows } = await pool.query<{ slug: string }>(
+      `SELECT c.slug FROM article_categories ac
+         JOIN categories c ON c.id = ac.category_id
+        WHERE ac.article_id = $1 ORDER BY c.slug`,
+      [articleId],
+    );
+    expect(rows.map((r) => r.slug)).toEqual(['base', 'jogo']);
+  });
+});

@@ -15,6 +15,8 @@ async function main(): Promise<void> {
     ['base', 'Base'],
     ['saf', 'SAF'],
     ['bastidores', 'Bastidores'],
+    ['torcida', 'Torcida'],
+    ['outros', 'Outros'],
     ['geral', 'Geral'],
   ];
   for (const [slug, name] of categories) {
