@@ -10,6 +10,12 @@ const { fakePool, mockRunIngest } = vi.hoisted(() => {
       if (sql.includes('SELECT 1')) return { rows: [{ '?column?': 1 }] };
       return { rows: [] };
     },
+    // Trava da ingestão (PR A): o servidor retém uma conexão dedicada
+    // com pg_try_advisory_lock durante a rodada.
+    connect: async () => ({
+      query: async () => ({ rows: [{ acquired: true }] }),
+      release: () => undefined,
+    }),
     on: () => undefined,
   };
   const mockRunIngest = vi.fn(async () => [
@@ -53,12 +59,26 @@ process.env.INGEST_TOKEN = 'token-teste-3-5';
 
 import app from '../src/server.js';
 
+// A rodada roda em segundo plano depois do 202: espera o servidor ficar
+// ocioso (current_run null) antes do próximo teste, senão o próximo POST
+// válido levaria 409 da rodada anterior.
+async function waitForIdle(): Promise<void> {
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    const res = await app.inject({ method: 'GET', url: '/ingestion/status' });
+    if (res.json().current_run === null) return;
+    if (Date.now() > deadline) throw new Error('ingestao em segundo plano nao terminou');
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
 describe('POST /ingest com token (Etapa 3.5)', () => {
   beforeAll(async () => {
     await app.ready();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await waitForIdle();
     process.env.INGEST_TOKEN = 'token-teste-3-5';
     mockRunIngest.mockClear();
   });
@@ -80,32 +100,33 @@ describe('POST /ingest com token (Etapa 3.5)', () => {
     expect(mockRunIngest).not.toHaveBeenCalled();
   });
 
-  it('token certo via Authorization: Bearer → 200 com resumo', async () => {
+  // PR (A): 202 imediato, sem resumo — a rodada roda em segundo plano e
+  // o resumo fica em GET /ingestion/status (last_run).
+  it('token certo via Authorization: Bearer → 202 aceito, com run_id', async () => {
     const res = await app.inject({
       method: 'POST',
       url: '/ingest',
       headers: { authorization: 'Bearer token-teste-3-5' },
     });
-    expect(res.statusCode).toBe(200);
+    expect(res.statusCode).toBe(202);
     expect(mockRunIngest).toHaveBeenCalledWith({ dryRun: false });
     const body = res.json();
     expect(body.ok).toBe(true);
-    expect(body.summary.fetched).toBe(5);
-    expect(body.summary.inserted).toBe(2);
-    expect(body.summary.duplicates).toBe(3);
-    expect(body.summary.errors).toBe(0);
-    expect(body.summary.skipped).toBe(1);
-    expect(body.sources).toHaveLength(2);
+    expect(body.status).toBe('accepted');
+    expect(typeof body.run_id).toBe('string');
+    expect(body.run_id.length).toBeGreaterThan(0);
+    expect(typeof body.started_at).toBe('string');
   });
 
-  it('token certo via X-Ingest-Token → 200', async () => {
+  it('token certo via X-Ingest-Token → 202', async () => {
     const res = await app.inject({
       method: 'POST',
       url: '/ingest',
       headers: { 'x-ingest-token': 'token-teste-3-5' },
     });
-    expect(res.statusCode).toBe(200);
+    expect(res.statusCode).toBe(202);
     expect(res.json().ok).toBe(true);
+    expect(res.json().status).toBe('accepted');
   });
 
   it('alias POST /api/ingest aceita o mesmo token', async () => {
@@ -114,8 +135,30 @@ describe('POST /ingest com token (Etapa 3.5)', () => {
       url: '/api/ingest',
       headers: { 'x-ingest-token': 'token-teste-3-5' },
     });
+    expect(res.statusCode).toBe(202);
+    expect(res.json().run_id).toBeDefined();
+  });
+
+  it('resumo da rodada aparece em GET /ingestion/status (last_run)', async () => {
+    const post = await app.inject({
+      method: 'POST',
+      url: '/ingest',
+      headers: { 'x-ingest-token': 'token-teste-3-5' },
+    });
+    const runId = post.json().run_id as string;
+    await waitForIdle();
+    const res = await app.inject({ method: 'GET', url: '/ingestion/status' });
     expect(res.statusCode).toBe(200);
-    expect(res.json().summary.inserted).toBe(2);
+    const body = res.json();
+    expect(body.last_run.run_id).toBe(runId);
+    expect(body.last_run.status).toBe('done');
+    expect(body.last_run.ingest.summary.fetched).toBe(5);
+    expect(body.last_run.ingest.summary.inserted).toBe(2);
+    expect(body.last_run.ingest.summary.duplicates).toBe(3);
+    expect(body.last_run.ingest.summary.errors).toBe(0);
+    expect(body.last_run.ingest.summary.skipped).toBe(1);
+    expect(body.last_run.ingest.sources).toHaveLength(2);
+    expect(body.current_run).toBeNull();
   });
 
   it('sem INGEST_TOKEN configurado → 503 (nunca aceita sem token)', async () => {

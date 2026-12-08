@@ -1,0 +1,157 @@
+// ingest-async.test.ts — PR (A): POST /ingest assíncrono (202 imediato)
+// com trava contra execução dupla (advisory lock + reserva em memória).
+//
+// A ingestão mockada dorme 400 ms: se o endpoint fosse síncrono, a
+// resposta levaria >= 400 ms. Aqui ela deve voltar em bem menos que isso,
+// e duas chamadas simultâneas devem resultar em UMA execução (202 + 409).
+
+import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
+
+const { fakePool, mockRunIngest, mockClassify } = vi.hoisted(() => {
+  const fakePool = {
+    query: async (sql: string) => {
+      if (sql.includes('SELECT 1')) return { rows: [{ '?column?': 1 }] };
+      return { rows: [] };
+    },
+    connect: async () => ({
+      query: async () => ({ rows: [{ acquired: true }] }),
+      release: () => undefined,
+    }),
+    on: () => undefined,
+  };
+  const mockRunIngest = vi.fn(async () => {
+    await new Promise((r) => setTimeout(r, 400));
+    return [
+      {
+        source: 'vasco-noticias',
+        type: 'rss',
+        fetched: 5,
+        inserted: 2,
+        duplicatesUrl: 2,
+        duplicatesTitle: 1,
+        clustered: 2,
+        skipped: false,
+        durationMs: 400,
+      },
+    ];
+  });
+  const mockClassify = vi.fn(async () => ({
+    classified: 2,
+    ambiguous: 1,
+    llmCalls: 0,
+    llmFallbacks: 1,
+    skipped: 0,
+    spentUsd: 0,
+    needsReview: 1,
+  }));
+  return { fakePool, mockRunIngest, mockClassify };
+});
+
+vi.mock('../src/db.js', () => ({
+  getPool: () => fakePool,
+  closePool: async () => undefined,
+}));
+
+vi.mock('../src/ingest/run.js', () => ({
+  runIngest: mockRunIngest,
+}));
+
+vi.mock('../src/intelligence/run.js', () => ({
+  classifyUnscored: mockClassify,
+}));
+
+process.env.INGEST_TOKEN = 'token-teste-async';
+
+import app from '../src/server.js';
+
+const HEADERS = { 'x-ingest-token': 'token-teste-async' };
+
+async function waitForRun(runId: string): Promise<Record<string, any>> {
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    const res = await app.inject({ method: 'GET', url: '/ingestion/status' });
+    const body = res.json();
+    if (body.last_run?.run_id === runId) return body.last_run;
+    if (Date.now() > deadline) throw new Error(`rodada ${runId} nao terminou`);
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+describe('POST /ingest assíncrono + trava (PR A)', () => {
+  beforeAll(async () => {
+    await app.ready();
+  });
+
+  afterEach(() => {
+    mockRunIngest.mockClear();
+    mockClassify.mockClear();
+  });
+
+  it('202 imediato: responde em bem menos que a duração da ingestão', async () => {
+    const started = Date.now();
+    const res = await app.inject({ method: 'POST', url: '/ingest', headers: HEADERS });
+    const elapsedMs = Date.now() - started;
+    expect(res.statusCode).toBe(202);
+    // A ingestão mockada leva 400 ms; a resposta tem que voltar antes
+    // dela terminar (margem folgada: < 300 ms).
+    expect(elapsedMs).toBeLessThan(300);
+    expect(mockRunIngest).toHaveBeenCalledTimes(1);
+    const runId = res.json().run_id as string;
+    const last = await waitForRun(runId);
+    expect(last.status).toBe('done');
+    expect(last.ingest.summary.inserted).toBe(2);
+    expect(mockClassify).toHaveBeenCalledTimes(1);
+    expect(last.classification.classified).toBe(2);
+    expect(last.classification.ambiguous).toBe(1);
+    expect(last.classification.needsReview).toBe(1);
+  });
+
+  it('duas chamadas simultâneas: 1 execução (202 + 409)', async () => {
+    const [a, b] = await Promise.all([
+      app.inject({ method: 'POST', url: '/ingest', headers: HEADERS }),
+      app.inject({ method: 'POST', url: '/ingest', headers: HEADERS }),
+    ]);
+    const codes = [a.statusCode, b.statusCode].sort();
+    expect(codes).toEqual([202, 409]);
+    const accepted = a.statusCode === 202 ? a : b;
+    const rejected = a.statusCode === 409 ? a : b;
+    expect(mockRunIngest).toHaveBeenCalledTimes(1);
+    expect(rejected.json().error).toMatch(/em andamento/i);
+    expect(rejected.json().run_id).toBe(accepted.json().run_id);
+    const last = await waitForRun(accepted.json().run_id as string);
+    expect(last.status).toBe('done');
+    expect(mockClassify).toHaveBeenCalledTimes(1);
+  });
+
+  it('enquanto roda, GET /ingestion/status mostra current_run', async () => {
+    const res = await app.inject({ method: 'POST', url: '/ingest', headers: HEADERS });
+    expect(res.statusCode).toBe(202);
+    const runId = res.json().run_id as string;
+    const status = await app.inject({ method: 'GET', url: '/ingestion/status' });
+    const body = status.json();
+    // A rodada leva 400 ms; o status lido logo após o 202 ainda a vê
+    // em curso (ou já terminada, se o relógio correr — aceita os dois,
+    // mas current_run e last_run nunca podem divergir do run_id).
+    if (body.current_run) {
+      expect(body.current_run.run_id).toBe(runId);
+      expect(body.current_run.status).toBe('running');
+    } else {
+      expect(body.last_run.run_id).toBe(runId);
+    }
+    const last = await waitForRun(runId);
+    expect(last.status).toBe('done');
+    const after = await app.inject({ method: 'GET', url: '/ingestion/status' });
+    expect(after.json().current_run).toBeNull();
+  });
+
+  it('depois da rodada, novo POST é aceito (trava solta)', async () => {
+    const first = await app.inject({ method: 'POST', url: '/ingest', headers: HEADERS });
+    expect(first.statusCode).toBe(202);
+    await waitForRun(first.json().run_id as string);
+    const second = await app.inject({ method: 'POST', url: '/ingest', headers: HEADERS });
+    expect(second.statusCode).toBe(202);
+    expect(second.json().run_id).not.toBe(first.json().run_id);
+    await waitForRun(second.json().run_id as string);
+    expect(mockRunIngest).toHaveBeenCalledTimes(2);
+  });
+});

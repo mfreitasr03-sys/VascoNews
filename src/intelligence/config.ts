@@ -30,9 +30,19 @@ export interface RelevanceConfig {
     club_names: string[];
     stadium: string[];
     nicknames: string[];
+    // Populado pelo loader a partir de config/squad.json (não vem de
+    // relevance.json): elenco/comissão + alvos de mercado, somados.
     persons: string[];
     dedicated_sources: string[];
   };
+}
+
+/** Elenco/comissão + alvos de mercado (config/squad.json). */
+export interface SquadConfig {
+  version: number;
+  squad: string[];
+  market_targets: string[];
+  notes?: string[];
 }
 
 export interface CategoryConfig {
@@ -68,6 +78,7 @@ export interface IntelligenceConfig {
   categories: CategoryConfig;
   clustering: ClusteringConfig;
   llm: LlmConfig;
+  squad: SquadConfig;
   anthropicApiKey: string | undefined;
 }
 
@@ -83,6 +94,13 @@ export function loadIntelligenceConfig(): IntelligenceConfig {
   const categories = loadJson<CategoryConfig>('categories.json');
   const clustering = loadJson<ClusteringConfig>('clustering.json');
   const llmFile = loadJson<LlmConfig>('llm.json');
+  // Nomes de pessoas vivem em config/squad.json (elenco + alvos de
+  // mercado), nunca fixos no código nem em relevance.json. O loader soma
+  // os dois arrays em signals.persons: nas regras, alvo de mercado pontua
+  // igual a nome de elenco (título +45, trecho +20) — a separação no
+  // arquivo documenta o status do nome, não pesos diferentes.
+  const squad = loadJson<SquadConfig>('squad.json');
+  relevance.signals.persons = [...squad.squad, ...squad.market_targets];
   const llm: LlmConfig = {
     ...llmFile,
     model: process.env.LLM_MODEL || llmFile.model,
@@ -97,6 +115,7 @@ export function loadIntelligenceConfig(): IntelligenceConfig {
     categories,
     clustering,
     llm,
+    squad,
     anthropicApiKey: process.env.ANTHROPIC_API_KEY || undefined,
   };
 }

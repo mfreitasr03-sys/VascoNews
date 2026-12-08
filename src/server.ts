@@ -12,7 +12,9 @@ import { getPool, closePool } from './db.js';
 import { Cache } from './cache.js';
 import { loadIntelligenceConfig } from './intelligence/config.js';
 import { runIngest, type IngestStats } from './ingest/run.js';
-import { timingSafeEqual } from 'node:crypto';
+import { classifyUnscored } from './intelligence/run.js';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
+import type pg from 'pg';
 
 export const DISCLAIMER =
   'Projeto independente, sem vinculo oficial com o Club de Regatas Vasco da Gama';
@@ -97,7 +99,8 @@ const ARTICLE_SELECT_WITH_SCORE = `
   SELECT a.id, a.title, a.excerpt, a.image_url, a.published_at, a.url,
          s.slug AS source_slug, s.name AS source_name,
          c.slug AS category_slug, c.name AS category_name,
-         COALESCE(sc.relevance_score, 0) AS relevance_score
+         COALESCE(sc.relevance_score, 0) AS relevance_score,
+         COALESCE(sc.needs_review, false) AS needs_review
     FROM articles a
     JOIN sources s ON s.id = a.source_id
     LEFT JOIN LATERAL (
@@ -155,11 +158,156 @@ app.get('/health', async () => {
 // 503 — nunca aceita ingestão sem token, nem em dev (segurança acima de
 // conveniência; para uso local, gere um token descartável na hora).
 // Sem token ou com token errado: 401 JSON, sem rodar a ingestão.
-// Com token válido: roda a ingestão e responde 200 com o resumo
-// (fetched/inserted/duplicates/errors + detalhe por fonte).
-// É o que o agendador externo chama a cada 10 min em produção (não há
-// worker gratuito no Render — ver docs/DEPLOY.md).
+//
+// PR (A) — resposta ASSÍNCRONA: com token válido, a rodada é aceita e a
+// resposta é 202 IMEDIATA (com run_id + started_at), sem esperar a coleta
+// (~121s na ingestão real). A rodada roda em segundo plano e, ao final,
+// classifica os artigos novos (regras por padrão; LLM só com
+// ANTHROPIC_API_KEY e dentro do teto diário). O resumo da rodada —
+// ingestão + classificação — fica consultável em GET /ingestion/status
+// (last_run). É o que o agendador externo chama a cada 10 min em produção
+// (não há worker gratuito no Render — ver docs/DEPLOY.md).
+//
+// Trava contra execução dupla: advisory lock do Postgres
+// (pg_try_advisory_lock, chave fixa abaixo), numa conexão dedicada que
+// fica retida durante toda a rodada. Session-level: se o processo morrer,
+// a sessão morre e a trava solta sozinha; e vale entre réplicas ou
+// instâncias que compartilham o mesmo banco — uma flag em memória só
+// valeria dentro deste processo. Se já houver rodada em curso (neste
+// processo ou noutro), a nova chamada responde 409 sem iniciar outra.
 // ---------------------------------------------------------------------------
+
+// Chave fixa do advisory lock da ingestão (bigint; qualquer valor serve,
+// desde que único neste banco — nenhum outro lock usa este número).
+const INGEST_ADVISORY_LOCK_KEY = 20261208;
+
+interface IngestRunRecord {
+  run_id: string;
+  started_at: string;
+  finished_at: string | null;
+  status: 'running' | 'done' | 'error';
+  ingest?: ReturnType<typeof summarizeIngest>;
+  classification?: Awaited<ReturnType<typeof classifyUnscored>> | { error: string };
+  error?: string;
+}
+
+// Rodada em curso NESTE processo (atalho rápido; a trava de verdade é o
+// advisory lock no banco). lastRun guarda o resumo da última rodada
+// terminada, para GET /ingestion/status.
+let currentRun: { runId: string; startedAt: string } | null = null;
+let lastRun: IngestRunRecord | null = null;
+
+/** Tenta o advisory lock; devolve a conexão dedicada (retida na rodada) ou null. */
+async function tryAcquireIngestLock(): Promise<pg.PoolClient | null> {
+  const client = await pool.connect();
+  const { rows } = await client.query<{ acquired: boolean }>(
+    'SELECT pg_try_advisory_lock($1) AS acquired',
+    [INGEST_ADVISORY_LOCK_KEY],
+  );
+  if (rows[0]?.acquired) return client;
+  client.release();
+  return null;
+}
+
+async function runIngestInBackground(
+  runId: string,
+  startedAt: string,
+  lockClient: pg.PoolClient,
+): Promise<void> {
+  try {
+    const results = await runIngest({ dryRun: false });
+    const ingest = summarizeIngest(results);
+    // Classificação dos novos ao fim da rodada (só os sem score — o
+    // classificador é idempotente). Best-effort: se falhar, a ingestão
+    // já aconteceu e o backfill do deploy cobre os não classificados.
+    let classification: IngestRunRecord['classification'];
+    try {
+      classification = await classifyUnscored(pool);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      app.log.error({ err, msg: 'ingest_classify_error', run_id: runId });
+      classification = { error: msg };
+    }
+    lastRun = {
+      run_id: runId,
+      started_at: startedAt,
+      finished_at: new Date().toISOString(),
+      status: 'done',
+      ingest,
+      classification,
+    };
+    app.log.info({
+      msg: 'ingest_run_done',
+      run_id: runId,
+      ...ingest.summary,
+      classified: (classification as { classified?: number })?.classified ?? null,
+      ambiguous: (classification as { ambiguous?: number })?.ambiguous ?? null,
+      needs_review: (classification as { needsReview?: number })?.needsReview ?? null,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    app.log.error({ err, msg: 'ingest_run_error', run_id: runId });
+    lastRun = {
+      run_id: runId,
+      started_at: startedAt,
+      finished_at: new Date().toISOString(),
+      status: 'error',
+      error: msg,
+    };
+  } finally {
+    if (currentRun?.runId === runId) currentRun = null;
+    // Soltar a conexão dedicada libera o advisory lock.
+    lockClient.release();
+  }
+}
+
+async function handleIngest(request: FastifyRequest, reply: FastifyReply) {
+  const configured = process.env.INGEST_TOKEN;
+  if (!configured) {
+    return reply.code(503).send({ error: 'ingestao nao configurada (INGEST_TOKEN ausente)' });
+  }
+  const provided = extractIngestToken(request);
+  if (!provided || !tokensEqual(provided, configured)) {
+    return reply.code(401).send({ error: 'token de ingestao invalido' });
+  }
+  if (currentRun) {
+    return reply.code(409).send({
+      error: 'ingestao em andamento',
+      run_id: currentRun.runId,
+      started_at: currentRun.startedAt,
+    });
+  }
+  // Reserva SÍNCRONA antes de qualquer await: sem ela, duas chamadas
+  // simultâneas passariam juntas pela checagem acima enquanto a primeira
+  // aguardava o advisory lock. A trava de verdade continua sendo o
+  // advisory lock (vale entre processos); esta reserva só ordena as
+  // chamadas dentro deste processo.
+  const runId = randomUUID();
+  const startedAt = new Date().toISOString();
+  currentRun = { runId, startedAt };
+  let lockClient: pg.PoolClient | null;
+  try {
+    lockClient = await tryAcquireIngestLock();
+  } catch (err) {
+    currentRun = null;
+    request.log.error({ err, msg: 'ingest_lock_error' });
+    return reply.code(500).send({ error: 'falha ao travar ingestao' });
+  }
+  if (!lockClient) {
+    // Outra instância/processo pegou a trava entre a checagem em memória
+    // e o advisory lock: há rodada em curso, sem iniciar outra.
+    currentRun = null;
+    return reply.code(409).send({ error: 'ingestao em andamento' });
+  }
+  void runIngestInBackground(runId, startedAt, lockClient);
+  return reply.code(202).send({
+    ok: true,
+    status: 'accepted',
+    run_id: runId,
+    started_at: startedAt,
+    message: 'rodada de ingestao aceita; acompanhe em GET /ingestion/status',
+  });
+}
 
 function extractIngestToken(request: FastifyRequest): string | null {
   const auth = request.headers.authorization;
@@ -192,24 +340,6 @@ export function summarizeIngest(results: IngestStats[]) {
   return { summary, sources: results };
 }
 
-async function handleIngest(request: FastifyRequest, reply: FastifyReply) {
-  const configured = process.env.INGEST_TOKEN;
-  if (!configured) {
-    return reply.code(503).send({ error: 'ingestao nao configurada (INGEST_TOKEN ausente)' });
-  }
-  const provided = extractIngestToken(request);
-  if (!provided || !tokensEqual(provided, configured)) {
-    return reply.code(401).send({ error: 'token de ingestao invalido' });
-  }
-  try {
-    const results = await runIngest({ dryRun: false });
-    return { ok: true, ...summarizeIngest(results) };
-  } catch (err) {
-    request.log.error({ err, msg: 'ingest_endpoint_error' });
-    return reply.code(500).send({ error: 'falha na ingestao', detail: err instanceof Error ? err.message : String(err) });
-  }
-}
-
 app.post('/ingest', handleIngest);
 app.post('/api/ingest', handleIngest);
 
@@ -229,6 +359,11 @@ app.get('/sources', async () => {
 
 // Status da ingestão: última coleta por fonte, com sucesso/falha e last_error.
 // É o painel de monitoramento de fontes quebradas da Etapa 1.
+// PR (A): inclui também a rodada em curso (current_run), o resumo da
+// última rodada terminada (last_run: ingestão + classificação) e a
+// contagem de artigos marcados para revisão (review.needs_review, score
+// 30–49). A contagem é best-effort: se a migration 003 ainda não rodou
+// (coluna needs_review ausente), vem null em vez de quebrar o endpoint.
 app.get('/ingestion/status', async () => {
   const { rows } = await pool.query(
     `SELECT slug, name, type, active, fetch_interval_minutes,
@@ -240,7 +375,24 @@ app.get('/ingestion/status', async () => {
   );
   const ok = rows.filter((r) => r.status === 'ok').length;
   const errors = rows.filter((r) => r.status === 'error').length;
-  return { sources: rows, summary: { total: rows.length, ok, errors } };
+  let needsReview: number | null = null;
+  try {
+    const review = await pool.query<{ count: string }>(
+      'SELECT COUNT(*) AS count FROM article_scores WHERE needs_review',
+    );
+    needsReview = Number(review.rows[0]?.count ?? 0);
+  } catch {
+    needsReview = null;
+  }
+  return {
+    sources: rows,
+    summary: { total: rows.length, ok, errors },
+    review: { needs_review: needsReview },
+    current_run: currentRun
+      ? { run_id: currentRun.runId, started_at: currentRun.startedAt, status: 'running' }
+      : null,
+    last_run: lastRun,
+  };
 });
 
 app.get('/api/categories', async () => {
@@ -395,6 +547,7 @@ interface ClusterCardRow {
 
 interface ClusterMemberRow extends ArticleRow {
   relevance_score: number | null;
+  needs_review: boolean | null;
 }
 
 export function encodeFeedCursor(
@@ -503,6 +656,7 @@ async function listFeed(request: FastifyRequest, reply: FastifyReply) {
         url: m.url,
         published_at: m.published_at,
         relevance_score: m.relevance_score,
+        needs_review: m.needs_review ?? false,
         source: { slug: m.source_slug, name: m.source_name },
       })),
     });
@@ -554,6 +708,7 @@ async function getCluster(request: FastifyRequest, reply: FastifyReply) {
       url: m.url,
       published_at: m.published_at,
       relevance_score: m.relevance_score,
+      needs_review: m.needs_review ?? false,
       source: { slug: m.source_slug, name: m.source_name },
       category: m.category_slug ? { slug: m.category_slug, name: m.category_name } : null,
     })),

@@ -110,7 +110,7 @@ async function classifyAll(
   llmMode: string,
   limit: number,
   force: boolean,
-): Promise<{ classified: number; ambiguous: number; llmCalls: number; llmFallbacks: number; skipped: number; spentUsd: number }> {
+): Promise<{ classified: number; ambiguous: number; llmCalls: number; llmFallbacks: number; skipped: number; spentUsd: number; needsReview: number }> {
   const { rows } = await pool.query<ArticleRow>(
     `SELECT a.id, a.title, a.excerpt, s.slug AS source_slug, a.published_at
        FROM articles a JOIN sources s ON s.id = a.source_id
@@ -236,6 +236,11 @@ async function classifyAll(
     await upsertScore(pool, score);
     await replaceArticleCategories(pool, score.article_id, score.primary_category, score.secondary_categories);
   }
+  // Artigos na zona cinzenta 30–49: marcados para revisão (a flag
+  // needs_review em article_scores é mantida por trigger na escrita).
+  const needsReview = [...results.values()].filter(
+    (s) => s.relevance_score >= 30 && s.relevance_score <= 49,
+  ).length;
   const stats = {
     classified: results.size,
     ambiguous,
@@ -243,6 +248,7 @@ async function classifyAll(
     llmFallbacks,
     skipped,
     spentUsd: Math.round(spentUsd * 1e6) / 1e6,
+    needsReview,
   };
   log({ level: 'info', msg: 'classify_done', ...stats });
   return stats;
@@ -406,3 +412,32 @@ if (isMain) {
 }
 
 export { classifyAll, runClustering };
+
+/**
+ * Classifica só os artigos ainda sem `article_scores` (ou com conteúdo
+ * mudado), reutilizando o classificador existente. Idempotente: a 2ª
+ * execução seguida classifica 0 (tudo já tem score com o mesmo hash).
+ *
+ * Só regras por padrão: o LLM entra apenas em modo 'auto' quando há
+ * ANTHROPIC_API_KEY configurada — e, mesmo assim, só para os ambíguos e
+ * dentro do teto diário (LLM_DAILY_COST_LIMIT_USD, padrão US$ 1,00);
+ * sem chave ou com o teto atingido, os ambíguos ficam com o score das
+ * regras (llm_fallback, logado). Usado pelo POST /ingest em segundo
+ * plano (ao fim de cada rodada) e pelo backfill de classificação no
+ * deploy (src/migrate.ts).
+ */
+export async function classifyUnscored(
+  pool: ReturnType<typeof getPool>,
+): Promise<{
+  classified: number;
+  ambiguous: number;
+  llmCalls: number;
+  llmFallbacks: number;
+  skipped: number;
+  spentUsd: number;
+  needsReview: number;
+}> {
+  const cfg = loadIntelligenceConfig();
+  const { client: llm, mode } = await buildLlm('auto', cfg);
+  return classifyAll(pool, cfg, llm, mode, 0, false);
+}
