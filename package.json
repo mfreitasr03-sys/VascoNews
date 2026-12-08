@@ -1,0 +1,37 @@
+{
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "fastify": "^5.2.1",
+    "ioredis": "^5.4.1",
+    "node-cron": "^3.0.3",
+    "pg": "^8.13.1",
+    "rss-parser": "^3.13.0"
+  },
+  "description": "Agregador independente (nao oficial) de noticias, videos e redes sobre o Vasco da Gama.",
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/node-cron": "^3.0.11",
+    "@types/pg": "^8.11.10",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "vasco-news",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx watch src/server.ts",
+    "ingest:dry-run": "tsx src/ingest/run.ts --dry-run",
+    "ingest:once": "tsx src/ingest/run.ts",
+    "migrate": "tsx src/migrate.ts",
+    "seed": "tsx src/seed.ts",
+    "start": "node dist/server.js",
+    "test": "vitest run",
+    "worker": "node dist/worker.js"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

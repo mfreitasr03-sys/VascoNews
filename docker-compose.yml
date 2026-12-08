@@ -1,0 +1,60 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: vasco
+      POSTGRES_PASSWORD: vasco
+      POSTGRES_DB: vasco_news
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vasco -d vasco_news"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    environment:
+      DATABASE_URL: postgres://vasco:vasco@postgres:5432/vasco_news
+      REDIS_URL: redis://redis:6379
+      PORT: "3000"
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      INGEST_INTERVAL_MINUTES: "10"
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["sh", "-c", "node dist/migrate.js && node dist/seed.js && node dist/server.js"]
+
+  worker:
+    build: .
+    environment:
+      DATABASE_URL: postgres://vasco:vasco@postgres:5432/vasco_news
+      REDIS_URL: redis://redis:6379
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      INGEST_INTERVAL_MINUTES: "10"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["node", "dist/worker.js"]
+
+volumes:
+  pgdata:
