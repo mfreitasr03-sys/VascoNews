@@ -78,34 +78,47 @@ async function findSimilarInWindow(
   return null;
 }
 
-async function storeArticle(
+export async function storeArticle(
   ctx: DbContext,
   source: SourceConfig,
   article: NormalizedArticle,
 ): Promise<{ status: 'inserted' | 'dup_url' | 'dup_title'; clusterId?: string }> {
   const sourceId = ctx.sourceIds.get(source.slug);
   if (!sourceId) return { status: 'dup_url' };
-  const inserted = await ctx.pool.query<{ id: string }>(
-    `INSERT INTO articles
-       (source_id, external_id, url, url_hash, title, excerpt,
-        image_url, published_at, lang, title_norm, raw)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb)
-     ON CONFLICT (url_hash) DO NOTHING
-     RETURNING id`,
-    [
-      sourceId,
-      article.externalId,
-      article.url,
-      article.urlHash,
-      article.title,
-      article.excerpt,
-      article.imageUrl,
-      article.publishedAt,
-      article.lang,
-      normalizeTitle(article.title),
-      JSON.stringify(article.raw),
-    ],
-  );
+  let inserted;
+  try {
+    inserted = await ctx.pool.query<{ id: string }>(
+      `INSERT INTO articles
+         (source_id, external_id, url, url_hash, title, excerpt,
+          image_url, published_at, lang, title_norm, raw)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb)
+       ON CONFLICT (url_hash) DO NOTHING
+       RETURNING id`,
+      [
+        sourceId,
+        article.externalId,
+        article.url,
+        article.urlHash,
+        article.title,
+        article.excerpt,
+        article.imageUrl,
+        article.publishedAt,
+        article.lang,
+        normalizeTitle(article.title),
+        JSON.stringify(article.raw),
+      ],
+    );
+  } catch (err) {
+    // Corrida entre fontes paralelas com o mesmo artigo (ex.: os dois feeds
+    // da ESPN trazem os mesmos links): o ON CONFLICT (url_hash) arbitra só o
+    // índice url_hash; a inserção concorrente pode violar a UNIQUE(url)
+    // (articles_url_key) antes do árbitro agir. 23505 aqui é duplicata, não
+    // erro — a fonte não deve abortar a rodada por causa dela.
+    // Observado de verdade em 2026-12-08: espn-futebol abortou com
+    // `duplicate key value violates unique constraint "articles_url_key"`.
+    if ((err as { code?: string })?.code === '23505') return { status: 'dup_url' };
+    throw err;
+  }
   if (inserted.rowCount === 0) return { status: 'dup_url' };
   const articleId = inserted.rows[0].id;
 

@@ -1,0 +1,96 @@
+=== DEDUP — contagens reais em banco (Postgres 16.16 local) ===
+Data: 2026-12-08T13:13:21+00:00
+
+--- ANTES da 1a ingestao ---
+ total_articles 
+----------------
+              0
+(1 row)
+
+         slug          | n 
+-----------------------+---
+ cnn-brasil            | 0
+ espn-brasil           | 0
+ espn-futebol          | 0
+ gazeta-esportiva      | 0
+ ge-vasco              | 0
+ jogada10              | 0
+ lance-vasco           | 0
+ metropoles-esportes   | 0
+ mundo-da-bola         | 0
+ torcedores            | 0
+ trivela               | 0
+ uol-esporte           | 0
+ vasco-noticias        | 0
+ youtube-vasco-oficial | 0
+ youtube-vasco-tv      | 0
+(15 rows)
+
+--- DEPOIS da 1a ingestao ---
+ total_articles 
+----------------
+            316
+(1 row)
+
+         slug          |  n  
+-----------------------+-----
+ cnn-brasil            |  60
+ espn-brasil           |  15
+ espn-futebol          |  21
+ gazeta-esportiva      |   0
+ ge-vasco              |   0
+ jogada10              | 100
+ lance-vasco           |   0
+ metropoles-esportes   |  20
+ mundo-da-bola         |  10
+ torcedores            |  20
+ trivela               |  20
+ uol-esporte           |   0
+ vasco-noticias        |  50
+ youtube-vasco-oficial |   0
+ youtube-vasco-tv      |   0
+(15 rows)
+
+ rows_hash_mismatch 
+--------------------
+                  0
+(1 row)
+
+
+--- DEPOIS da 2a ingestao ---
+ total_articles 
+----------------
+            319
+(1 row)
+
+         slug          |  n  
+-----------------------+-----
+ cnn-brasil            |  63
+ espn-brasil           |  15
+ espn-futebol          |  21
+ gazeta-esportiva      |   0
+ ge-vasco              |   0
+ jogada10              | 100
+ lance-vasco           |   0
+ metropoles-esportes   |  20
+ mundo-da-bola         |  10
+ torcedores            |  20
+ trivela               |  20
+ uol-esporte           |   0
+ vasco-noticias        |  50
+ youtube-vasco-oficial |   0
+ youtube-vasco-tv      |   0
+(15 rows)
+
+
+--- Artigos novos entre a 1a e a 2a ingestao (fetched_at >= inicio da 2a rodada, 2026-12-08 13:17:42Z) ---
+   fonte    |                                                                    titulo                                                                     |                                                                                      link                                                                                       |      published_at      
+------------+-----------------------------------------------------------------------------------------------------------------------------------------------+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------------------------
+ cnn-brasil | “Se não fosse a internet, não estaria aqui”, afirma BK’ sobre carreira                                                                        | https://www.cnnbrasil.com.br/pop/musica/se-nao-fosse-a-internet-nao-estaria-aqui-afirma-bk-sobre-carreira/                                                                      | 2026-12-08 06:37:28+00
+ cnn-brasil | “Quem disse que vai parar?”: pesquisadora relata mudança no Atacama e preocupação com plano de Elon Musk para instalar um milhão de satélites | https://www.cnnbrasil.com.br/ciencia/quem-disse-que-vai-parar-pesquisadora-relata-mudanca-no-atacama-e-preocupacao-com-plano-de-elon-musk-para-instalar-um-milhao-de-satelites/ | 2026-12-08 06:37:08+00
+ cnn-brasil | Avenida Paulista completa 135 anos com programação ao longo de dezembro                                                                       | https://www.cnnbrasil.com.br/nacional/sudeste/sp/avenida-paulista-completa-135-anos-com-programacao-ao-longo-de-dezembro/                                                       | 2026-12-08 06:33:43+00
+(3 rows)
+
+
+--- RESUMO DEDUP ---
+antes da 1a: 0 | depois da 1a: 316 | depois da 2a: 319 (+3 artigos genuinamente novos da cnn-brasil, publicados entre as rodadas; 0 erros na 2a)

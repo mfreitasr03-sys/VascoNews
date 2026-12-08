@@ -79,4 +79,17 @@ describe('normalizeRssItem (fixture local, sem rede)', () => {
     const first = normalizeRssItem(feed.items[0] as never, 280)!;
     expect(first.publishedAt?.toISOString()).toBe('2026-12-08T13:00:00.000Z');
   });
+
+  it('descricao literal "null"/"undefined" do feed vira excerpt vazio', () => {
+    // A ESPN publica `<description><![CDATA[null]]></description>` quando não
+    // há resumo — observado de verdade em 2026-12-08 (24 artigos com
+    // excerpt "null" na ingestão #1 da Etapa 1.5).
+    for (const desc of ['null', 'Null', '  null  ', 'undefined']) {
+      const item = normalizeRssItem(
+        { link: 'https://www.espn.com.br/x/', title: 'Titulo', contentSnippet: desc } as never,
+        280,
+      )!;
+      expect(item.excerpt).toBe('');
+    }
+  });
 });

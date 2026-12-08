@@ -28,7 +28,7 @@ Vasco da Gama em um único feed rápido e limpo.
   `GET /sources`, `GET /ingestion/status` (+ aliases `/api/*` e detalhe por
   id, busca `q` em português e relacionados por cluster).
 - **Cache**: Redis quando disponível, com fallback automático para memória.
-- **Testes**: 38 testes automatizados (vitest), sem depender de rede externa.
+- **Testes**: 42 testes automatizados (vitest), sem depender de rede externa.
 - **Infra**: `docker-compose.yml` (Postgres 16, Redis 7, app, worker) e
   `Dockerfile`.
 
@@ -52,6 +52,18 @@ test/                        <- vitest + fixtures
 ```
 
 Decisões detalhadas em [`docs/DECISOES.md`](docs/DECISOES.md).
+
+## Etapa 1.5 — Fechamento da fundação
+
+Verificação completa em [`ETAPA1-5-VERIFICACAO.md`](ETAPA1-5-VERIFICACAO.md)
+(logs em `ETAPA1-5-LOGS/`). Resumo: push da branch `etapa-1-fundacao` e PR
+aberto no GitHub; **PostgreSQL 16 real validado** (migrate, seed, 2 ingestões
+gravando no banco); **prova de dedup: 0 → 316 → 319 artigos** (os +3 são
+novos de verdade; 2ª rodada com 348 dup_url e 0 erros); 2 correções — C1
+(corrida de dedup entre os feeds ESPN, `23505` → `dup_url`) e C2 (excerpt
+literal `"null"` da ESPN vira `''`); testes **42/42**. Ressalva:
+**`docker compose up` não foi validado** (sem Docker na VM de verificação);
+o banco foi validado com Postgres 16 local via apt. A Etapa 2 não começou.
 
 ## Como rodar
 
@@ -92,8 +104,19 @@ npm run ingest:dry-run
 ## Como testar
 
 ```bash
-npm test        # 38 testes (vitest, sem rede externa)
+npm test        # 42 testes (vitest, sem rede externa)
 npm run build   # tsc
+bash scripts/check-sources.sh   # verifica todos os feeds e o YouTube
+```
+
+Verificar as fontes (antes de ativar uma fonte inativa ou depois de editar
+o config) — roda na sua máquina, sem precisar de banco:
+
+```bash
+bash scripts/check-sources.sh --help
+bash scripts/check-sources.sh --only-active
+# com YOUTUBE_API_KEY definida, resolve também os channel_id do YouTube
+YOUTUBE_API_KEY=sua-chave bash scripts/check-sources.sh
 ```
 
 Teste manual da API (com o servidor no ar):
@@ -149,21 +172,14 @@ YouTube precisam de `channel_id` resolvido (via Data API
 
 ## Publicação no GitHub
 
-Repositório remoto (criado pelo usuário, ainda só com README):
+Repositório remoto:
 <https://github.com/mfreitasr03-sys/VascoNews> — branch `main`.
 
-O push **não** foi feito nesta etapa; acontece depois, com aprovação do
-usuário. Para publicar quando aprovado:
-
-```bash
-cd ~/workspace/projects/vasco-news
-git init -b main
-git add .
-git commit -m "Etapa 1: fundação (schema, ingestão RSS/YouTube, API, worker)"
-git remote add origin https://github.com/mfreitasr03-sys/VascoNews.git
-git pull origin main --allow-unrelated-histories   # traz o README inicial
-git push -u origin main
-```
+O push **foi feito na Etapa 1.5** (ver `ETAPA1-5-VERIFICACAO.md`): branch
+`etapa-1-fundacao` no remoto, com PR aberto para a `main` (sem merge).
+Para publicar novas mudanças depois de aprovado, o fluxo é via PR a partir
+da branch — não há `git push` direto por HTTPS com senha (a conta não
+aceita login por senha).
 
 `.gitignore` já cobre `node_modules/`, `dist/`, `.env` e `data/*.json`
 (amostras de ingestão não vão para o repo). Nenhum segredo está commitado:

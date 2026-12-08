@@ -77,6 +77,13 @@ export function normalizeRssItem(
     (typeof item.content === 'string' && item.content) ||
     (typeof item.summary === 'string' && item.summary) ||
     '';
+  // Alguns feeds (ESPN) publicam literalmente `<description>null</description>`
+  // quando não há resumo — o texto "null" não é um trecho, é ausência dele.
+  const cleanDescription =
+    description.trim().toLowerCase() === 'null' ||
+    description.trim().toLowerCase() === 'undefined'
+      ? ''
+      : description;
   const publishedAt = item.isoDate
     ? new Date(item.isoDate)
     : item.pubDate
@@ -87,7 +94,7 @@ export function normalizeRssItem(
     url: canonicalUrl(link),
     urlHash: urlHash(link),
     title,
-    excerpt: truncateExcerpt(description, maxExcerptChars),
+    excerpt: truncateExcerpt(cleanDescription, maxExcerptChars),
     imageUrl: pickImage(item),
     publishedAt: publishedAt && !Number.isNaN(publishedAt.getTime()) ? publishedAt : null,
     lang: 'pt-BR',
