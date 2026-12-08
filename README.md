@@ -1,4 +1,4 @@
-# Vasco News — Etapas 1 e 2: Fundação + Inteligência
+# Vasco News — Etapas 1, 2 e 3: Fundação + Inteligência + App (PWA)
 
 Agregador **independente (não oficial)** de notícias, vídeos e redes sobre o
 Vasco da Gama em um único feed rápido e limpo.
@@ -77,6 +77,41 @@ Verificação completa em [`ETAPA2-VERIFICACAO.md`](ETAPA2-VERIFICACAO.md)
   binários 17.7 de `~/workspace/tools/pg` (re-ingestão: 318 artigos) e o
   caminho de recuperação está em `~/workspace/tools/rebuild-vasco-pg.sh`
   (ver `ETAPA2-VERIFICACAO.md` §9).
+
+## Etapa 3 — App (PWA)
+
+Verificação completa em [`ETAPA3-VERIFICACAO.md`](ETAPA3-VERIFICACAO.md)
+(logs em `ETAPA3-LOGS/`). App em `app/` (React + Vite + TypeScript,
+mobile-first). Resumo:
+
+- **Telas:** Feed (clusters do `GET /feed`, filtro por categoria, scroll
+  infinito com o cursor do backend, pull-to-refresh), "Em alta" (top 20
+  por relevância — ordenação no app, ver `app/README.md`), Busca
+  (`GET /articles?q=` + filtro por fonte), Favoritos (localStorage, com
+  retrato do cluster para funcionar offline) e Configurações (tema
+  escuro/claro + alertas por tema, só interface — push é Etapa 4).
+- **Offline:** último feed em IndexedDB + service worker (Workbox:
+  API NetworkFirst 1 dia, imagens CacheFirst 7 dias). Busca e conteúdo
+  novo não funcionam offline; offline o app avisa que mostra conteúdo
+  salvo.
+- **Disclaimer** em todas as telas; sem escudo nem logos de terceiros.
+  Só título, trecho curto, miniatura e link original.
+- **Correções encontradas no navegador de verdade (via Lighthouse):**
+  CORS no backend (`Access-Control-Allow-Origin: *`, API pública só de
+  leitura — o `curl` não bloqueia CORS, o navegador sim) e alias
+  `GET /categories` (só existia `/api/categories`). Backend: **101
+  testes** (98 + 3 novos).
+- **Testes do app: 30** (vitest + Testing Library): API, favoritos,
+  alertas/tema, filtros, ordenação "Em alta", ClusterCard, App.
+- **Performance medida:** JS 241,20 kB (gzip 74,89 kB); CSS 8,10 kB
+  (gzip 2,35 kB). Lighthouse (mobile, 4G simulado): Performance 100,
+  Acessibilidade 100, Boas práticas 96, SEO 100; FCP 0,9 s, LCP 0,9 s,
+  TTI 1,0 s. Boas práticas 96: miniaturas externas bloqueadas pelo proxy
+  da VM (ambiental). Sem dispositivo real nem 4G real nesta VM.
+- **Rodar o app:** `cd app && npm install && npm run dev` (ou
+  `npm run build && npm run preview`); aponta para o backend por
+  `VITE_API_URL` (default `http://localhost:3000`). Detalhes em
+  [`app/README.md`](app/README.md).
 
 ## Arquitetura
 
@@ -158,11 +193,21 @@ npm run ingest:dry-run
 ## Como testar
 
 ```bash
-npm test        # 98 testes (vitest; 5 de integração usam o Postgres local)
+npm test        # 101 testes (vitest; 5 de integração usam o Postgres local)
 npm run build   # tsc
 npm run eval -- --mode mock   # avaliação nos 60 artigos rotulados (regras + mock)
 npm run classify -- --llm mock --limit 10   # pipeline com cliente simulado
 bash scripts/check-sources.sh   # verifica todos os feeds e o YouTube
+```
+
+App (Etapa 3):
+
+```bash
+cd app
+npm test        # 30 testes (vitest + Testing Library, jsdom)
+npm run build   # tsc + vite build (bundle + service worker)
+npm run dev     # http://localhost:5173 (precisa do backend no ar)
+npm run preview # serve o build em http://localhost:4173
 ```
 
 Verificar as fontes (antes de ativar uma fonte inativa ou depois de editar
@@ -207,6 +252,8 @@ As rotas `/api/articles`, `/api/articles/:id`, `/api/sources`,
 `/api/categories`, `/api/feed` e `/api/clusters/:id` são aliases das mesmas
 rotas. Todas as respostas trazem o header `X-Vasco-News-Disclaimer` e só
 incluem título, trecho curto, miniatura, fonte, data e link original.
+Desde a Etapa 3 a API responde CORS (`Access-Control-Allow-Origin: *`,
+`GET, OPTIONS`) para o PWA poder consumir a API de outra origem.
 
 ## Como adicionar/remover uma fonte
 

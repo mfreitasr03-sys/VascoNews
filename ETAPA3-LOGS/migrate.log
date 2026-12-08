@@ -1,0 +1,11 @@
+
+> vasco-news@0.1.0 migrate
+> tsx src/migrate.ts
+
+{"msg":"migration_applied","file":"001_init.sql"}
+{"msg":"migration_applied","file":"002_intelligence.sql"}
+
+> vasco-news@0.1.0 seed
+> tsx src/seed.ts
+
+{"msg":"seed_ok","sources":[{"slug":"cnn-brasil","active":true},{"slug":"espn-brasil","active":true},{"slug":"espn-futebol","active":true},{"slug":"gazeta-esportiva","active":false},{"slug":"ge-vasco","active":false},{"slug":"jogada10","active":true},{"slug":"lance-vasco","active":false},{"slug":"metropoles-esportes","active":true},{"slug":"mundo-da-bola","active":true},{"slug":"torcedores","active":true},{"slug":"trivela","active":true},{"slug":"uol-esporte","active":false},{"slug":"vasco-noticias","active":true},{"slug":"youtube-vasco-oficial","active":false},{"slug":"youtube-vasco-tv","active":false}]}

@@ -27,6 +27,20 @@ app.addHook('onSend', async (_request, reply, payload) => {
   return payload;
 });
 
+// Etapa 3 — CORS: a API é pública e só de leitura (GET). O PWA roda em
+// origem própria (dev :5173, preview :4173, produção em outro host); sem
+// estes headers o navegador bloqueia o fetch do app. O curl NÃO bloqueia
+// CORS — por isso o problema só apareceu no Lighthouse, com navegador de
+// verdade. Não há auth nem escrita, então `*` é adequado.
+app.addHook('onRequest', async (request, reply) => {
+  reply.header('Access-Control-Allow-Origin', '*');
+  reply.header('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  reply.header('Access-Control-Allow-Headers', 'Accept, Content-Type');
+  if (request.method === 'OPTIONS') {
+    reply.code(204).send();
+  }
+});
+
 interface ArticleRow {
   id: string;
   title: string;
@@ -157,6 +171,13 @@ app.get('/ingestion/status', async () => {
 });
 
 app.get('/api/categories', async () => {
+  const { rows } = await pool.query('SELECT slug, name FROM categories ORDER BY name');
+  return { categories: rows };
+});
+
+// Etapa 3: alias sem /api — as demais rotas têm os dois formatos e o
+// README documenta GET /categories; o app usa /categories.
+app.get('/categories', async () => {
   const { rows } = await pool.query('SELECT slug, name FROM categories ORDER BY name');
   return { categories: rows };
 });

@@ -155,3 +155,75 @@ agrupamento (um artigo pertence a no máximo 1 cluster na Etapa 1).
 - Armadilha registrada: não montar SELECT por concatenação depois de
   `ARTICLE_SELECT` (ele termina em `) c ON true`, cláusula FROM) — usar a
   constante própria `ARTICLE_SELECT_WITH_SCORE`.
+
+---
+
+# Decisões — Etapa 3 (App PWA)
+
+## Onde mora o app
+
+- `app/` (não `frontend/`), React 19 + Vite 8 + TypeScript, sem framework
+  pesado. O backend continua em `src/`; o app consome as APIs das Etapas
+  1 e 2 e não as reimplementa. `app/` tem seu próprio `package.json` e
+  vitest (jsdom); o vitest da raiz foi escopado a `test/` por
+  `vitest.config.ts`, senão ele varreria `app/src/test` e falharia sem o
+  ambiente jsdom.
+
+## API por env, nunca fixa no código
+
+- `VITE_API_URL`, default documentado `http://localhost:3000` (dev
+  local). O Vite embute o valor no bundle no build — em produção, definir
+  antes de `npm run build`.
+
+## CORS no backend (correção encontrada pelo Lighthouse)
+
+- A API é pública e só de leitura (GET): `Access-Control-Allow-Origin: *`
+  + `GET, OPTIONS`, com preflight 204 (hook `onRequest` em
+  `src/server.ts`). Sem isso o navegador bloqueia o fetch do PWA em
+  outra origem. O `curl` não bloqueia CORS — o problema só apareceu com
+  navegador de verdade. Não há auth nem escrita, então `*` é adequado;
+  rever se um dia houver escrita/autenticação.
+
+## Alias GET /categories (correção)
+
+- Só existia `/api/categories`, embora o README documentasse
+  `GET /categories` e as demais rotas tivessem os dois formatos. Alias
+  adicionado (Etapa 3), com teste. O app usa `/categories` e tem fallback
+  para a taxonomia fixa se a API falhar.
+
+## "Em alta": ordenação no app, não no backend
+
+- O `/feed` ordena por data; não há `?sort=relevance` na API da Etapa 2.
+  A aba busca os clusters recentes (até 100, em 2 páginas de 50) e ordena
+  por relevância desc (desempate: mais recente), top 20. É um ranking dos
+  recentes, não global do banco — documentado no `app/README.md`. Se a
+  API ganhar o sort, a aba passa a usá-lo.
+
+## Favoritos e alertas: local primeiro, backend depois
+
+- Favoritos em localStorage com retrato do cluster (título, resumo,
+  fonte, link, relevância) para funcionar offline. Sem migration nova: a
+  sincronização futura usa a tabela `favorites` (001) com o `id` do
+  cluster como chave; o retrato local vira só cache.
+- Alertas por tema: opt-in (tudo desligado), só interface + persistência
+  local. Push é Etapa 4.
+
+## Offline: duas camadas, nada fingido
+
+- Service worker (Workbox, `vite-plugin-pwa`): precache do app shell;
+  API NetworkFirst (1 dia), imagens CacheFirst (7 dias).
+- IndexedDB: último feed (até 100 clusters) para renderizar quando nem a
+  rede nem o cache do SW respondem. Offline o app avisa que mostra
+  conteúdo salvo — nunca como se fosse novo. Busca e detalhe nunca aberto
+  não funcionam offline.
+
+## Acessibilidade e contraste
+
+- Alvos ≥ 44 px, `aria-pressed`/`role="switch"`/`aria-current`, estados
+  com `role="status"`/`role="alert"`, `prefers-reduced-motion`.
+- Dois acentos: `--accent` (texto/link sobre o fundo) e `--accent-solid`
+  (fundo de botão com texto branco, `#0369a1` ≈ 5,9:1). O `#0ea5e9`
+  (≈ 2,9:1) e o `#0284c7` (≈ 4,1:1) reprovaram no Lighthouse.
+- O nome acessível do botão de favorito é o texto visível ("☆ Favoritar"
+  / "★ Favorito") — `aria-label` divergente reprovou em
+  `label-content-name-mismatch`.
