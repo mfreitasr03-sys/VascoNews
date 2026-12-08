@@ -22,7 +22,12 @@
   - README remoto inicial (`# VascoNews`, 11 bytes) foi substituído pelo
     README do projeto — substituição intencional, pois o push da Etapa 1 é
     o conteúdo do repositório.
-- Pull Request: ver §6 (URL real após abertura). **Não feito merge.**
+- Pull Request: **#1 — https://github.com/mfreitasr03-sys/VascoNews/pull/1**
+  (título: "Etapa 1 + 1.5: fundação do Vasco News (schema, ingestão, API,
+  worker)", base `main`, head `etapa-1-fundacao` @ `881955dd`, estado open,
+  não mergeado, `mergeable_state: clean`, 49 arquivos, +6369/−1, 2 commits,
+  verificado por leitura do PR em 2026-12-08). Descrição com o que foi feito,
+  como testar e riscos. **Não feito merge.**
 - Registro de sync: `~/workspace/projects/vasco-news.muse-github-snapshot-sync.json`
   (fora do diretório do projeto, por desenho do conector).
 
