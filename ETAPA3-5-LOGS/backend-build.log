@@ -1,0 +1,5 @@
+
+> vasco-news@0.1.0 build
+> tsc -p tsconfig.json
+
+backend-build exit: 0

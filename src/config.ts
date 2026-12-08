@@ -23,6 +23,11 @@ export interface AppConfig {
   youtubeApiKey: string | undefined;
   ingestIntervalMinutes: number;
   maxExcerptChars: number;
+  // Etapa 3.5: retenção de artigos em dias (env DATA_RETENTION_DAYS,
+  // padrão 30). Artigos com published_at mais antigo que o prazo são
+  // removidos (DELETE direto, sem arquivo) ao fim de cada rodada de
+  // ingestão — ver src/ingest/retention.ts.
+  dataRetentionDays: number;
   sources: SourceConfig[];
   sourcesPath: string;
 }
@@ -59,6 +64,7 @@ export function loadConfig(): AppConfig {
     youtubeApiKey: process.env.YOUTUBE_API_KEY || undefined,
     ingestIntervalMinutes: envInt('INGEST_INTERVAL_MINUTES', 10),
     maxExcerptChars: envInt('MAX_EXCERPT_CHARS', 280),
+    dataRetentionDays: envInt('DATA_RETENTION_DAYS', 30),
     sources: loadSources(sourcesPath),
     sourcesPath,
   };

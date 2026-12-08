@@ -113,6 +113,30 @@ mobile-first). Resumo:
   `VITE_API_URL` (default `http://localhost:3000`). Detalhes em
   [`app/README.md`](app/README.md).
 
+## Etapa 3.5 — Ambiente de teste online (em preparação)
+
+**Nada foi publicado ainda.** Arquivos de deploy prontos na branch
+`etapa-3-5-ambiente-de-teste` (`Dockerfile` multi-stage corrigido,
+`.dockerignore`, `render.yaml`, `fly.toml`, `app/vercel.json`) e passo a
+passo em [`docs/DEPLOY.md`](docs/DEPLOY.md). Antes de qualquer deploy, o
+usuário precisa aprovar a hospedagem e o custo — nenhuma conta foi criada,
+nenhum cartão foi colocado. O que ainda não foi validado: `docker build` /
+`docker compose up` (sem Docker nesta VM), nenhum deploy real, LLM real
+(sem `ANTHROPIC_API_KEY`), Lighthouse contra URL publicada, 4G real e
+celular Samsung real. Preparação registrada em
+`ETAPA3-5-PREPARACAO.md` (logs em `ETAPA3-5-LOGS/`).
+
+**Backend (Etapa 3.5):** `POST /ingest` (alias `/api/ingest`) dispara uma
+rodada de ingestão, autenticada por token (`INGEST_TOKEN`, via
+`Authorization: Bearer <token>` ou `X-Ingest-Token`; sem token → 401, sem
+`INGEST_TOKEN` configurado → 503). Não há worker no `render.yaml` (não
+existe worker gratuito no Render): em produção a ingestão é via agendador
+externo chamando `POST /ingest` a cada 10 min. Ao fim de cada rodada, a
+retenção remove artigos com `published_at` mais antigo que
+`DATA_RETENTION_DAYS` (padrão 30; `DELETE` direto, sem arquivo — ver
+`src/ingest/retention.ts` e `npm run retention`). Detalhes em
+[`docs/DEPLOY.md`](docs/DEPLOY.md).
+
 ## Arquitetura
 
 ```

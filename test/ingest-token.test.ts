@@ -1,0 +1,147 @@
+import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
+
+// Etapa 3.5 — POST /ingest com token (INGEST_TOKEN).
+// O token é lido de process.env.INGEST_TOKEN a cada requisição, então os
+// testes podem trocar o env entre casos sem reimportar o servidor.
+
+const { fakePool, mockRunIngest } = vi.hoisted(() => {
+  const fakePool = {
+    query: async (sql: string) => {
+      if (sql.includes('SELECT 1')) return { rows: [{ '?column?': 1 }] };
+      return { rows: [] };
+    },
+    on: () => undefined,
+  };
+  const mockRunIngest = vi.fn(async () => [
+    {
+      source: 'vasco-noticias',
+      type: 'rss',
+      fetched: 5,
+      inserted: 2,
+      duplicatesUrl: 2,
+      duplicatesTitle: 1,
+      clustered: 1,
+      skipped: false,
+      durationMs: 12,
+    },
+    {
+      source: 'canal-yt',
+      type: 'youtube',
+      fetched: 0,
+      inserted: 0,
+      duplicatesUrl: 0,
+      duplicatesTitle: 0,
+      clustered: 0,
+      skipped: true,
+      skipReason: 'skipped, sem chave (YOUTUBE_API_KEY ausente)',
+      durationMs: 1,
+    },
+  ]);
+  return { fakePool, mockRunIngest };
+});
+
+vi.mock('../src/db.js', () => ({
+  getPool: () => fakePool,
+  closePool: async () => undefined,
+}));
+
+vi.mock('../src/ingest/run.js', () => ({
+  runIngest: mockRunIngest,
+}));
+
+process.env.INGEST_TOKEN = 'token-teste-3-5';
+
+import app from '../src/server.js';
+
+describe('POST /ingest com token (Etapa 3.5)', () => {
+  beforeAll(async () => {
+    await app.ready();
+  });
+
+  afterEach(() => {
+    process.env.INGEST_TOKEN = 'token-teste-3-5';
+    mockRunIngest.mockClear();
+  });
+
+  it('sem token → 401 e NÃO roda a ingestão', async () => {
+    const res = await app.inject({ method: 'POST', url: '/ingest' });
+    expect(res.statusCode).toBe(401);
+    expect(res.json().error).toMatch(/token/i);
+    expect(mockRunIngest).not.toHaveBeenCalled();
+  });
+
+  it('token errado → 401 e NÃO roda a ingestão', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/ingest',
+      headers: { authorization: 'Bearer token-errado' },
+    });
+    expect(res.statusCode).toBe(401);
+    expect(mockRunIngest).not.toHaveBeenCalled();
+  });
+
+  it('token certo via Authorization: Bearer → 200 com resumo', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/ingest',
+      headers: { authorization: 'Bearer token-teste-3-5' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(mockRunIngest).toHaveBeenCalledWith({ dryRun: false });
+    const body = res.json();
+    expect(body.ok).toBe(true);
+    expect(body.summary.fetched).toBe(5);
+    expect(body.summary.inserted).toBe(2);
+    expect(body.summary.duplicates).toBe(3);
+    expect(body.summary.errors).toBe(0);
+    expect(body.summary.skipped).toBe(1);
+    expect(body.sources).toHaveLength(2);
+  });
+
+  it('token certo via X-Ingest-Token → 200', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/ingest',
+      headers: { 'x-ingest-token': 'token-teste-3-5' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().ok).toBe(true);
+  });
+
+  it('alias POST /api/ingest aceita o mesmo token', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/ingest',
+      headers: { 'x-ingest-token': 'token-teste-3-5' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().summary.inserted).toBe(2);
+  });
+
+  it('sem INGEST_TOKEN configurado → 503 (nunca aceita sem token)', async () => {
+    delete process.env.INGEST_TOKEN;
+    const res = await app.inject({
+      method: 'POST',
+      url: '/ingest',
+      headers: { authorization: 'Bearer qualquer-coisa' },
+    });
+    expect(res.statusCode).toBe(503);
+    expect(mockRunIngest).not.toHaveBeenCalled();
+  });
+
+  it('CORS: preflight de POST /ingest permite Authorization e X-Ingest-Token', async () => {
+    const res = await app.inject({
+      method: 'OPTIONS',
+      url: '/ingest',
+      headers: {
+        origin: 'https://cron.exemplo.com',
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'authorization, x-ingest-token',
+      },
+    });
+    expect(res.statusCode).toBe(204);
+    expect(res.headers['access-control-allow-methods']).toContain('POST');
+    expect(res.headers['access-control-allow-headers']).toContain('Authorization');
+    expect(res.headers['access-control-allow-headers']).toContain('X-Ingest-Token');
+  });
+});

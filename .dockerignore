@@ -1,0 +1,14 @@
+# Contexto do build Docker: fora node_modules, dist local, logs e dados.
+node_modules
+app/node_modules
+dist
+.git
+.env
+data/*.json
+!data/.gitkeep
+ETAPA1-LOGS
+ETAPA1-5-LOGS
+ETAPA2-LOGS
+ETAPA3-LOGS
+ETAPA3-5-LOGS
+*.log

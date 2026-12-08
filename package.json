@@ -29,6 +29,7 @@
     "eval": "tsx src/intelligence/eval.ts",
     "ingest:dry-run": "tsx src/ingest/run.ts --dry-run",
     "ingest:once": "tsx src/ingest/run.ts",
+    "retention": "tsx src/ingest/retention.ts",
     "migrate": "tsx src/migrate.ts",
     "seed": "tsx src/seed.ts",
     "start": "node dist/server.js",

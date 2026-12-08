@@ -1,0 +1,99 @@
+=== Etapa 3.5 — POST /ingest ao vivo (backend local, localhost:3000) ===
+Data: 2026-12-08T21:43:29Z | servidor: dist/server.js rebuildado (PID 36914)
+Token: descartavel gerado na hora (openssl rand -hex 16), NAO registrado aqui
+DATA_RETENTION_DAYS=365 nesta execucao (proteger os 20 artigos reais >30d do banco local)
+
+--- Baseline banco (antes): artigos=377, >30d=20 (reais, devem permanecer) ---
+
+### 1. POST /ingest SEM token -> esperado 401, sem ingestao
+HTTP 401
+{"error":"token de ingestao invalido"}
+### 2. POST /ingest com token ERRADO -> esperado 401
+HTTP 401
+{"error":"token de ingestao invalido"}
+### 3. POST /api/ingest com token errado no X-Ingest-Token -> esperado 401
+HTTP 401
+{"error":"token de ingestao invalido"}
+### 4. OPTIONS preflight em /ingest -> esperado 204 com POST + Authorization/X-Ingest-Token
+HTTP/1.1 204 No Content
+access-control-allow-origin: *
+access-control-allow-methods: GET, POST, OPTIONS
+access-control-allow-headers: Accept, Content-Type, Authorization, X-Ingest-Token
+
+### 5. POST /ingest com token VALIDO (Bearer) -> esperado 200 + resumo da rodada real
+HTTP 200
+{
+    "ok": true,
+    "summary": {
+        "fetched": 340,
+        "inserted": 1,
+        "duplicates": 339,
+        "duplicatesUrl": 339,
+        "duplicatesTitle": 0,
+        "clustered": 0,
+        "errors": 0,
+        "skipped": 0
+    },
+    "sources": [
+        {
+            "source": "vasco-noticias",
+            "type": "rss",
+            "fetched": 50,
+            "inserted": 0,
+            "duplicatesUrl": 50,
+            "duplicatesTitle": 0,
+            "clustered": 0,
+            "skipped": false,
+            "durationMs": 1053
+        },
+        {
+            "source": "espn-futebol",
+            "type": "rss",
+            "fetched": 30,
+            "inserted": 0,
+            "duplicatesUrl": 30,
+            "duplicatesTitle": 0,
+            "clustered": 0,
+            "skipped": false,
+            "durationMs": 863
+        },
+        {
+            "source": "espn-brasil",
+            "type": "rss",
+            "fetched": 30,
+            "inserted": 0,
+            "duplicatesUrl": 30,
+            "duplicatesTitle": 0,
+            "clustered": 0,
+            "skipped": false,
+            "durationMs": 896
+        },
+        {
+            "source": "torcedores",
+            "type": "rss",
+            "fetched": 20,
+            "inserted": 0,
+            "duplicatesUrl": 20,
+            "duplicatesTitle": 0,
+            "clustered": 0,
+            "skipped": false,
+            "durationMs": 14885
+        },
+        {
+            "source": "jogada10",
+            "type": "rss",
+
+### 6. POST /api/ingest com token VALIDO (X-Ingest-Token) -> esperado 200
+HTTP 200
+ok: True | summary: {'fetched': 340, 'inserted': 0, 'duplicates': 340, 'duplicatesUrl': 340, 'duplicatesTitle': 0, 'clustered': 0, 'errors': 0, 'skipped': 0}
+
+### 7. GET /health e GET /articles continuam publicos
+{"status":"ok","db":"ok","cache":"memory"}
+{"articles":[{"id":"c5e3ea7f-e74d-44d8-8faf-4d6d4286f517","title":"A resposta de Cristiano Ronaldo após jovem do Al Nassr 'tirar' gol 989: 'Ainda bem que...'","excerpt":"","image_url":null,"published
+
+### 8. Pos-teste: servidor reiniciado com o dist FINAL (PID 37919, apos correcao do SQL da retencao)
+- health: {"status":"ok","db":"ok","cache":"memory"}
+- POST /ingest sem token: HTTP 401
+- POST /ingest com token valido (Bearer): HTTP 200, summary {fetched: 340, inserted: 0, duplicates: 340, errors: 0, skipped: 0}
+- Log do servidor: retention_done (cutoff 365d, deletedArticles 0) — retencao corrigida rodando ao fim da ingestao
+- Banco apos: 378 artigos, 20 com >30d (nenhum real apagado)
