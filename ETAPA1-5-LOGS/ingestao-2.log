@@ -1,0 +1,15 @@
+
+> vasco-news@0.1.0 ingest:once
+> tsx src/ingest/run.ts
+
+{"ts":"2026-12-08T13:17:42.872Z","level":"info","msg":"ingest_start","dryRun":false,"sources":9}
+{"ts":"2026-12-08T13:17:44.329Z","level":"info","msg":"ingest_source","source":"vasco-noticias","type":"rss","fetched":50,"inserted":0,"duplicatesUrl":50,"duplicatesTitle":0,"clustered":0,"skipped":false,"durationMs":1056}
+{"ts":"2026-12-08T13:17:44.330Z","level":"info","msg":"ingest_source","source":"espn-futebol","type":"rss","fetched":36,"inserted":0,"duplicatesUrl":36,"duplicatesTitle":0,"clustered":0,"skipped":false,"durationMs":1326}
+{"ts":"2026-12-08T13:17:44.330Z","level":"info","msg":"ingest_source","source":"espn-brasil","type":"rss","fetched":35,"inserted":0,"duplicatesUrl":35,"duplicatesTitle":0,"clustered":0,"skipped":false,"durationMs":1147}
+{"ts":"2026-12-08T13:17:59.300Z","level":"info","msg":"ingest_source","source":"torcedores","type":"rss","fetched":20,"inserted":0,"duplicatesUrl":20,"duplicatesTitle":0,"clustered":0,"skipped":false,"durationMs":14970}
+{"ts":"2026-12-08T13:17:59.300Z","level":"info","msg":"ingest_source","source":"jogada10","type":"rss","fetched":100,"inserted":0,"duplicatesUrl":100,"duplicatesTitle":0,"clustered":0,"skipped":false,"durationMs":4028}
+{"ts":"2026-12-08T13:17:59.300Z","level":"info","msg":"ingest_source","source":"trivela","type":"rss","fetched":20,"inserted":0,"duplicatesUrl":20,"duplicatesTitle":0,"clustered":0,"skipped":false,"durationMs":1683}
+{"ts":"2026-12-08T13:18:04.673Z","level":"info","msg":"ingest_source","source":"metropoles-esportes","type":"rss","fetched":20,"inserted":0,"duplicatesUrl":20,"duplicatesTitle":0,"clustered":0,"skipped":false,"durationMs":1701}
+{"ts":"2026-12-08T13:18:04.673Z","level":"info","msg":"ingest_source","source":"mundo-da-bola","type":"rss","fetched":10,"inserted":0,"duplicatesUrl":10,"duplicatesTitle":0,"clustered":0,"skipped":false,"durationMs":5372}
+{"ts":"2026-12-08T13:18:04.673Z","level":"info","msg":"ingest_source","source":"cnn-brasil","type":"rss","fetched":60,"inserted":3,"duplicatesUrl":57,"duplicatesTitle":0,"clustered":0,"skipped":false,"durationMs":1451}
+{"ts":"2026-12-08T13:18:04.673Z","level":"info","msg":"ingest_done","dryRun":false,"fetched":351,"inserted":3,"duplicatesUrl":348,"duplicatesTitle":0,"clustered":0,"errors":0,"skipped":0}

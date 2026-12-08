@@ -1,0 +1,350 @@
+// run.ts — orquestra uma rodada de ingestão de todas as fontes ativas.
+//
+// - RSS: checa robots.txt, busca o feed, normaliza, dedup por url_hash e por
+//   similaridade de título (janela de 48h), grava no Postgres.
+// - YouTube: sem YOUTUBE_API_KEY ou sem channel_id, skip gracioso.
+// - Concorrência: no máximo 3 fontes em paralelo.
+// - --dry-run: não toca no banco; só busca + normaliza + dedup em memória e
+//   grava a amostra em data/sample-articles.json (título, fonte, data, link).
+//   É o modo usado para verificação sem Postgres local.
+// - Log estruturado em JSON (uma linha por evento).
+
+import { writeFileSync, mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import 'dotenv/config';
+import type pg from 'pg';
+import { loadConfig, type SourceConfig } from '../config.js';
+import { getPool, closePool } from '../db.js';
+import { checkFeedAllowed } from '../robots.js';
+import { fetchRssFeed, type NormalizedArticle } from './rss.js';
+import { fetchYoutubeChannel } from './youtube.js';
+import { normalizeTitle, isDuplicateTitle } from './dedup.js';
+
+export interface IngestStats {
+  source: string;
+  type: string;
+  fetched: number;
+  inserted: number;
+  duplicatesUrl: number;
+  duplicatesTitle: number;
+  clustered: number;
+  skipped: boolean;
+  skipReason?: string;
+  error?: string;
+  durationMs: number;
+}
+
+function log(event: Record<string, unknown>): void {
+  console.log(JSON.stringify({ ts: new Date().toISOString(), ...event }));
+}
+
+interface DbContext {
+  pool: pg.Pool;
+  categoryIds: Map<string, string>;
+  sourceIds: Map<string, string>;
+}
+
+async function loadDbContext(pool: pg.Pool): Promise<DbContext> {
+  const cats = await pool.query<{ id: string; slug: string }>('SELECT id, slug FROM categories');
+  const srcs = await pool.query<{ id: string; slug: string }>('SELECT id, slug FROM sources');
+  return {
+    pool,
+    categoryIds: new Map(cats.rows.map((r) => [r.slug, r.id])),
+    sourceIds: new Map(srcs.rows.map((r) => [r.slug, r.id])),
+  };
+}
+
+async function findSimilarInWindow(
+  pool: pg.Pool,
+  title: string,
+  excludeUrlHash: string,
+): Promise<{ id: string; title: string; clusterId: string | null } | null> {
+  const { rows } = await pool.query<{ id: string; title: string; cluster_id: string | null }>(
+    `SELECT a.id, a.title, ac.cluster_id
+       FROM articles a
+       LEFT JOIN article_clusters ac ON ac.article_id = a.id
+      WHERE a.published_at >= now() - interval '48 hours'
+        AND a.url_hash <> $1
+      ORDER BY a.published_at DESC
+      LIMIT 500`,
+    [excludeUrlHash],
+  );
+  for (const row of rows) {
+    if (isDuplicateTitle(title, row.title)) {
+      return { id: row.id, title: row.title, clusterId: row.cluster_id };
+    }
+  }
+  return null;
+}
+
+export async function storeArticle(
+  ctx: DbContext,
+  source: SourceConfig,
+  article: NormalizedArticle,
+): Promise<{ status: 'inserted' | 'dup_url' | 'dup_title'; clusterId?: string }> {
+  const sourceId = ctx.sourceIds.get(source.slug);
+  if (!sourceId) return { status: 'dup_url' };
+  let inserted;
+  try {
+    inserted = await ctx.pool.query<{ id: string }>(
+      `INSERT INTO articles
+         (source_id, external_id, url, url_hash, title, excerpt,
+          image_url, published_at, lang, title_norm, raw)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb)
+       ON CONFLICT (url_hash) DO NOTHING
+       RETURNING id`,
+      [
+        sourceId,
+        article.externalId,
+        article.url,
+        article.urlHash,
+        article.title,
+        article.excerpt,
+        article.imageUrl,
+        article.publishedAt,
+        article.lang,
+        normalizeTitle(article.title),
+        JSON.stringify(article.raw),
+      ],
+    );
+  } catch (err) {
+    // Corrida entre fontes paralelas com o mesmo artigo (ex.: os dois feeds
+    // da ESPN trazem os mesmos links): o ON CONFLICT (url_hash) arbitra só o
+    // índice url_hash; a inserção concorrente pode violar a UNIQUE(url)
+    // (articles_url_key) antes do árbitro agir. 23505 aqui é duplicata, não
+    // erro — a fonte não deve abortar a rodada por causa dela.
+    // Observado de verdade em 2026-12-08: espn-futebol abortou com
+    // `duplicate key value violates unique constraint "articles_url_key"`.
+    if ((err as { code?: string })?.code === '23505') return { status: 'dup_url' };
+    throw err;
+  }
+  if (inserted.rowCount === 0) return { status: 'dup_url' };
+  const articleId = inserted.rows[0].id;
+
+  // Categoria default da fonte via junção N-N article_categories.
+  const categoryId = ctx.categoryIds.get(source.category) ?? ctx.categoryIds.get('geral') ?? null;
+  if (categoryId) {
+    await ctx.pool.query(
+      'INSERT INTO article_categories (article_id, category_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+      [articleId, categoryId],
+    );
+  }
+
+  // Dedup por similaridade de título (janela 48h) -> vínculo de cluster.
+  const similar = await findSimilarInWindow(ctx.pool, article.title, article.urlHash);
+  if (similar) {
+    let clusterId = similar.clusterId;
+    if (!clusterId) {
+      const created = await ctx.pool.query<{ id: string }>(
+        `INSERT INTO clusters (representative_article_id, title) VALUES ($1,$2) RETURNING id`,
+        [similar.id, similar.title],
+      );
+      clusterId = created.rows[0].id;
+      await ctx.pool.query(
+        'INSERT INTO article_clusters (article_id, cluster_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+        [similar.id, clusterId],
+      );
+    }
+    await ctx.pool.query(
+      'INSERT INTO article_clusters (article_id, cluster_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+      [articleId, clusterId],
+    );
+    return { status: 'inserted', clusterId };
+  }
+  return { status: 'inserted' };
+}
+
+async function updateSourceStatus(
+  pool: pg.Pool,
+  slug: string,
+  error: string | null,
+): Promise<void> {
+  await pool.query(
+    'UPDATE sources SET last_fetched_at = now(), last_error = $2 WHERE slug = $1',
+    [slug, error],
+  );
+}
+
+export async function ingestSource(
+  source: SourceConfig,
+  ctx: DbContext | null,
+  opts: { maxExcerptChars: number; youtubeApiKey: string | undefined; dryRun: boolean },
+): Promise<IngestStats> {
+  const started = Date.now();
+  const stats: IngestStats = {
+    source: source.slug,
+    type: source.type,
+    fetched: 0,
+    inserted: 0,
+    duplicatesUrl: 0,
+    duplicatesTitle: 0,
+    clustered: 0,
+    skipped: false,
+    durationMs: 0,
+  };
+  try {
+    let articles: NormalizedArticle[] = [];
+
+    if (source.type === 'youtube') {
+      if (!opts.youtubeApiKey) {
+        stats.skipped = true;
+        stats.skipReason = 'skipped, sem chave (YOUTUBE_API_KEY ausente)';
+        return stats;
+      }
+      if (!source.channel_id) {
+        stats.skipped = true;
+        stats.skipReason = 'skipped, sem channel_id (não verificado)';
+        return stats;
+      }
+      articles = await fetchYoutubeChannel(
+        opts.youtubeApiKey,
+        { slug: source.slug, name: source.name, channelId: source.channel_id, category: source.category },
+        opts.maxExcerptChars,
+      );
+    } else {
+      const robots = await checkFeedAllowed(source.feed_url);
+      if (!robots.allowed) {
+        stats.skipped = true;
+        stats.skipReason = 'robots_disallow';
+        if (ctx) await updateSourceStatus(ctx.pool, source.slug, 'robots_disallow');
+        return stats;
+      }
+      const result = await fetchRssFeed(source.feed_url, opts.maxExcerptChars);
+      articles = result.items;
+    }
+
+    stats.fetched = articles.length;
+
+    if (opts.dryRun || !ctx) {
+      // Dedup em memória: por url_hash e por similaridade de título.
+      const seenHashes = new Set<string>();
+      const seenTitles: string[] = [];
+      for (const a of articles) {
+        if (seenHashes.has(a.urlHash)) {
+          stats.duplicatesUrl++;
+          continue;
+        }
+        seenHashes.add(a.urlHash);
+        if (seenTitles.some((t) => isDuplicateTitle(a.title, t))) {
+          stats.duplicatesTitle++;
+          continue;
+        }
+        seenTitles.push(a.title);
+        stats.inserted++;
+        dryRunSample.push({
+          title: a.title,
+          source: source.slug,
+          source_name: source.name,
+          published_at: a.publishedAt?.toISOString() ?? null,
+          url: a.url,
+          image_url: a.imageUrl,
+        });
+      }
+    } else {
+      for (const article of articles) {
+        const res = await storeArticle(ctx, source, article);
+        if (res.status === 'dup_url') stats.duplicatesUrl++;
+        else {
+          stats.inserted++;
+          if (res.clusterId) stats.clustered++;
+        }
+      }
+      await updateSourceStatus(ctx.pool, source.slug, null);
+    }
+  } catch (err) {
+    stats.error = err instanceof Error ? err.message : String(err);
+    if (ctx) {
+      await updateSourceStatus(ctx.pool, source.slug, stats.error).catch(() => undefined);
+    }
+  } finally {
+    stats.durationMs = Date.now() - started;
+  }
+  return stats;
+}
+
+export const dryRunSample: Array<{
+  title: string;
+  source: string;
+  source_name: string;
+  published_at: string | null;
+  url: string;
+  image_url: string | null;
+}> = [];
+
+/** Executa uma rodada com no máximo `concurrency` fontes em paralelo. */
+export async function runIngest(opts: {
+  dryRun: boolean;
+  concurrency?: number;
+}): Promise<IngestStats[]> {
+  const config = loadConfig();
+  const concurrency = opts.concurrency ?? 3;
+  const active = config.sources.filter((s) => s.active);
+  log({ level: 'info', msg: 'ingest_start', dryRun: opts.dryRun, sources: active.length });
+
+  let ctx: DbContext | null = null;
+  if (!opts.dryRun) {
+    const pool = getPool(config.databaseUrl);
+    ctx = await loadDbContext(pool);
+  }
+
+  const results: IngestStats[] = [];
+  for (let i = 0; i < active.length; i += concurrency) {
+    const batch = active.slice(i, i + concurrency);
+    const batchResults = await Promise.all(
+      batch.map((s) =>
+        ingestSource(s, ctx, {
+          maxExcerptChars: config.maxExcerptChars,
+          youtubeApiKey: config.youtubeApiKey,
+          dryRun: opts.dryRun,
+        }),
+      ),
+    );
+    for (const r of batchResults) {
+      results.push(r);
+      log({ level: r.error ? 'error' : 'info', msg: 'ingest_source', ...r });
+    }
+  }
+
+  const totals = results.reduce(
+    (acc, r) => ({
+      fetched: acc.fetched + r.fetched,
+      inserted: acc.inserted + r.inserted,
+      duplicatesUrl: acc.duplicatesUrl + r.duplicatesUrl,
+      duplicatesTitle: acc.duplicatesTitle + r.duplicatesTitle,
+      clustered: acc.clustered + r.clustered,
+      errors: acc.errors + (r.error ? 1 : 0),
+      skipped: acc.skipped + (r.skipped ? 1 : 0),
+    }),
+    { fetched: 0, inserted: 0, duplicatesUrl: 0, duplicatesTitle: 0, clustered: 0, errors: 0, skipped: 0 },
+  );
+  log({ level: 'info', msg: 'ingest_done', dryRun: opts.dryRun, ...totals });
+  return results;
+}
+
+const isMain = process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1]);
+if (isMain) {
+  const dryRun = process.argv.includes('--dry-run');
+  runIngest({ dryRun })
+    .then(async () => {
+      if (dryRun) {
+        const root = path.resolve(
+          path.dirname(fileURLToPath(import.meta.url)),
+          '..',
+          '..',
+        );
+        const outDir = path.join(root, 'data');
+        mkdirSync(outDir, { recursive: true });
+        const outPath = path.join(outDir, 'sample-articles.json');
+        writeFileSync(outPath, JSON.stringify(dryRunSample, null, 2));
+        log({ level: 'info', msg: 'dry_run_sample_written', path: outPath, count: dryRunSample.length });
+      }
+      await closePool();
+      process.exit(0);
+    })
+    .catch(async (err) => {
+      log({ level: 'error', msg: 'ingest_fatal', err: String(err) });
+      await closePool();
+      process.exit(1);
+    });
+}

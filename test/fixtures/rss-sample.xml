@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+  <channel>
+    <title>Vasco Notícias (fixture)</title>
+    <link>https://vasconoticias.com.br/</link>
+    <description>Fixture de teste — não é conteúdo real de ingestão.</description>
+    <item>
+      <title>Vasco vence o clássico e respira aliviado no Brasileirão</title>
+      <link>https://vasconoticias.com.br/vasco-vence-classico/?utm_source=rss&amp;utm_medium=rss</link>
+      <guid>https://vasconoticias.com.br/vasco-vence-classico/</guid>
+      <pubDate>Mon, 08 Dec 2026 10:00:00 -0300</pubDate>
+      <description><![CDATA[<p>O <strong>Vasco</strong> venceu o clássico por 2 a 0 e deixou a zona de rebaixamento. Veja como foi a partida e os próximos jogos do time.</p>]]></description>
+      <enclosure url="https://vasconoticias.com.br/img/classico.jpg" type="image/jpeg" />
+    </item>
+    <item>
+      <title>Vasco vence o classico e respira aliviado no Brasileirao</title>
+      <link>https://vasconoticias.com.br/outra-url-do-mesmo-fato</link>
+      <guid>outro-guid</guid>
+      <pubDate>Mon, 08 Dec 2026 11:30:00 -0300</pubDate>
+      <description>Mesmo fato, título quase idêntico, URL diferente.</description>
+    </item>
+    <item>
+      <title>Base do Vasco: sub-20 estreia com vitória na Copinha</title>
+      <link>https://vasconoticias.com.br/base-sub20-estreia/#fragmento</link>
+      <guid>guid-base</guid>
+      <pubDate>Mon, 08 Dec 2026 09:00:00 -0300</pubDate>
+      <description>Os garotos da base venceram por 3 a 1 na estreia.</description>
+      <media:thumbnail url="https://vasconoticias.com.br/img/base.jpg" />
+    </item>
+    <item>
+      <title></title>
+      <link>https://vasconoticias.com.br/sem-titulo</link>
+      <description>Item sem título deve ser descartado na normalização.</description>
+    </item>
+  </channel>
+</rss>

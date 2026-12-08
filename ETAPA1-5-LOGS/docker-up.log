@@ -1,0 +1,20 @@
+=== docker-up.log (equivalente local: Docker indisponivel, Postgres 16 via apt) ===
+docker: command not found (verificado 2026-12-08)
+postgres 16.16 instalado via apt (azure.archive.ubuntu.com) em 2026-12-08 ~13:0x -03
+cluster 16/main online na porta 5432 (pg_ctlcluster 16 main start)
+usuario vasco / banco vasco_news criados
+
+Ver Cluster Port Status Owner    Data directory              Log file
+16  main    5432 online postgres /var/lib/postgresql/16/main /var/log/postgresql/postgresql-16-main.log
+localhost:5432 - accepting connections
+
+--- investigacao / instalacao (registro real) ---
+which docker podman nerdctl psql postgres pg_ctl initdb -> nenhum encontrado (so node/npm/apt-get/curl/wget)
+apt list --installed | grep -i postgres -> vazio; ~/workspace/pglocal vazio
+apt-get update (1a tentativa): travou no espelho mirror.cogentco.com (Ign/retry lento atras do proxy)
+  -> removido o espelho cogentco de /etc/apt/sources.list.d/ubuntu.sources (backup em /root/ubuntu.sources.bak-cogentco)
+  -> apt-get update (2a tentativa, so azure.archive.ubuntu.com): OK em ~9s (ver apt-update2.log)
+apt-get install -y postgresql-16 postgresql-contrib-16 -> exit 0, 44.3 MB (ver apt-install-postgres.log)
+  cluster 16/main criado; start automatico negado por policy-rc.d ("invoke-rc.d: policy-rc.d denied execution of start")
+  -> pg_ctlcluster 16 main start -> online, porta 5432 (ver pg_lsclusters acima)
+Docker NAO instalado (nao foi necessario: Postgres local supriu o banco; docker compose up NAO executado)

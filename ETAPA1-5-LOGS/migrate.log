@@ -1,0 +1,5 @@
+
+> vasco-news@0.1.0 migrate
+> tsx src/migrate.ts
+
+{"msg":"migration_applied","file":"001_init.sql"}

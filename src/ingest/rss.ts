@@ -1,0 +1,122 @@
+import Parser from 'rss-parser';
+import { userAgent } from '../robots.js';
+import { canonicalUrl, urlHash } from './dedup.js';
+
+export interface NormalizedArticle {
+  externalId: string | null;
+  url: string;
+  urlHash: string;
+  title: string;
+  excerpt: string;
+  imageUrl: string | null;
+  publishedAt: Date | null;
+  lang: string;
+  raw: Record<string, unknown>;
+}
+
+const RSS_TIMEOUT_MS = Number.parseInt(process.env.RSS_FETCH_TIMEOUT_MS ?? '20000', 10) || 20000;
+
+const parser = new Parser({
+  timeout: RSS_TIMEOUT_MS,
+  headers: { 'User-Agent': userAgent() },
+  customFields: {
+    item: [
+      ['media:thumbnail', 'mediaThumbnail'],
+      ['media:content', 'mediaContent'],
+      ['content:encoded', 'contentEncoded'],
+    ],
+  },
+});
+
+export function stripHtml(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function truncateExcerpt(text: string, maxChars: number): string {
+  const clean = stripHtml(text);
+  if (clean.length <= maxChars) return clean;
+  const cut = clean.slice(0, maxChars);
+  const lastSpace = cut.lastIndexOf(' ');
+  return `${cut.slice(0, lastSpace > maxChars * 0.5 ? lastSpace : maxChars).trim()}…`;
+}
+
+function pickImage(item: Parser.Item & Record<string, unknown>): string | null {
+  const enclosure = item.enclosure as { url?: string } | undefined;
+  if (enclosure?.url) return enclosure.url;
+  const thumb = item.mediaThumbnail as { $?: { url?: string } } | undefined;
+  if (thumb?.$?.url) return thumb.$.url;
+  const media = item.mediaContent as { $?: { url?: string } } | undefined;
+  if (media?.$?.url) return media.$.url;
+  const content = (item.contentEncoded as string | undefined) ?? (item.content as string | undefined) ?? '';
+  const m = content.match(/<img[^>]+src=["']([^"']+)["']/i);
+  if (m) return m[1];
+  return null;
+}
+
+/** Normaliza um item RSS/Atom para o formato de artigo do Vasco News. */
+export function normalizeRssItem(
+  item: Parser.Item & Record<string, unknown>,
+  maxExcerptChars: number,
+): NormalizedArticle | null {
+  const link = typeof item.link === 'string' ? item.link.trim() : '';
+  const title = typeof item.title === 'string' ? item.title.trim() : '';
+  if (!link || !title) return null;
+  const description =
+    (typeof item.contentSnippet === 'string' && item.contentSnippet) ||
+    (typeof item.content === 'string' && item.content) ||
+    (typeof item.summary === 'string' && item.summary) ||
+    '';
+  // Alguns feeds (ESPN) publicam literalmente `<description>null</description>`
+  // quando não há resumo — o texto "null" não é um trecho, é ausência dele.
+  const cleanDescription =
+    description.trim().toLowerCase() === 'null' ||
+    description.trim().toLowerCase() === 'undefined'
+      ? ''
+      : description;
+  const publishedAt = item.isoDate
+    ? new Date(item.isoDate)
+    : item.pubDate
+      ? new Date(item.pubDate)
+      : null;
+  return {
+    externalId: typeof item.guid === 'string' ? item.guid : null,
+    url: canonicalUrl(link),
+    urlHash: urlHash(link),
+    title,
+    excerpt: truncateExcerpt(cleanDescription, maxExcerptChars),
+    imageUrl: pickImage(item),
+    publishedAt: publishedAt && !Number.isNaN(publishedAt.getTime()) ? publishedAt : null,
+    lang: 'pt-BR',
+    raw: item as unknown as Record<string, unknown>,
+  };
+}
+
+export interface FetchResult {
+  items: NormalizedArticle[];
+  fetchedAt: Date;
+}
+
+/** Busca um feed RSS/Atom e retorna os itens normalizados. */
+export async function fetchRssFeed(feedUrl: string, maxExcerptChars: number): Promise<FetchResult> {
+  const feed = await parser.parseURL(feedUrl);
+  const items: NormalizedArticle[] = [];
+  for (const item of feed.items ?? []) {
+    const normalized = normalizeRssItem(
+      item as unknown as Parser.Item & Record<string, unknown>,
+      maxExcerptChars,
+    );
+    if (normalized) items.push(normalized);
+  }
+  return { items, fetchedAt: new Date() };
+}
