@@ -11,6 +11,8 @@ import { loadConfig } from './config.js';
 import { getPool, closePool } from './db.js';
 import { Cache } from './cache.js';
 import { loadIntelligenceConfig } from './intelligence/config.js';
+import { runIngest, type IngestStats } from './ingest/run.js';
+import { timingSafeEqual } from 'node:crypto';
 
 export const DISCLAIMER =
   'Projeto independente, sem vinculo oficial com o Club de Regatas Vasco da Gama';
@@ -27,15 +29,17 @@ app.addHook('onSend', async (_request, reply, payload) => {
   return payload;
 });
 
-// Etapa 3 — CORS: a API é pública e só de leitura (GET). O PWA roda em
-// origem própria (dev :5173, preview :4173, produção em outro host); sem
-// estes headers o navegador bloqueia o fetch do app. O curl NÃO bloqueia
-// CORS — por isso o problema só apareceu no Lighthouse, com navegador de
-// verdade. Não há auth nem escrita, então `*` é adequado.
+// Etapa 3 — CORS: a API é pública e só de leitura (GET), EXCETO o POST
+// /ingest (Etapa 3.5), que exige token. O PWA roda em origem própria
+// (dev :5173, preview :4173, produção em outro host); sem estes headers o
+// navegador bloqueia o fetch do app. O curl NÃO bloqueia CORS — por isso o
+// problema só apareceu no Lighthouse, com navegador de verdade. Não há
+// auth nos GETs, então `*` é adequado; o POST /ingest é autenticado por
+// token (o `*` não o expõe: o token vai no header e é validado no handler).
 app.addHook('onRequest', async (request, reply) => {
   reply.header('Access-Control-Allow-Origin', '*');
-  reply.header('Access-Control-Allow-Methods', 'GET, OPTIONS');
-  reply.header('Access-Control-Allow-Headers', 'Accept, Content-Type');
+  reply.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  reply.header('Access-Control-Allow-Headers', 'Accept, Content-Type, Authorization, X-Ingest-Token');
   if (request.method === 'OPTIONS') {
     reply.code(204).send();
   }
@@ -139,6 +143,75 @@ app.get('/health', async () => {
     return { status: 'degraded', db: 'unreachable', cache: cache.backend() };
   }
 });
+
+// ---------------------------------------------------------------------------
+// Etapa 3.5 — POST /ingest (alias /api/ingest): dispara uma rodada de
+// ingestão (a mesma de `npm run ingest:once` / src/ingest/run.ts).
+//
+// Autenticação por token secreto (env INGEST_TOKEN), aceito em:
+//   - Authorization: Bearer <token>
+//   - X-Ingest-Token: <token>
+// Sem INGEST_TOKEN configurado no ambiente, o endpoint recusa TUDO com
+// 503 — nunca aceita ingestão sem token, nem em dev (segurança acima de
+// conveniência; para uso local, gere um token descartável na hora).
+// Sem token ou com token errado: 401 JSON, sem rodar a ingestão.
+// Com token válido: roda a ingestão e responde 200 com o resumo
+// (fetched/inserted/duplicates/errors + detalhe por fonte).
+// É o que o agendador externo chama a cada 10 min em produção (não há
+// worker gratuito no Render — ver docs/DEPLOY.md).
+// ---------------------------------------------------------------------------
+
+function extractIngestToken(request: FastifyRequest): string | null {
+  const auth = request.headers.authorization;
+  if (auth?.startsWith('Bearer ')) return auth.slice('Bearer '.length).trim();
+  const header = request.headers['x-ingest-token'];
+  return typeof header === 'string' ? header.trim() : null;
+}
+
+function tokensEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+export function summarizeIngest(results: IngestStats[]) {
+  const summary = results.reduce(
+    (acc, r) => ({
+      fetched: acc.fetched + r.fetched,
+      inserted: acc.inserted + r.inserted,
+      duplicates: acc.duplicates + r.duplicatesUrl + r.duplicatesTitle,
+      duplicatesUrl: acc.duplicatesUrl + r.duplicatesUrl,
+      duplicatesTitle: acc.duplicatesTitle + r.duplicatesTitle,
+      clustered: acc.clustered + r.clustered,
+      errors: acc.errors + (r.error ? 1 : 0),
+      skipped: acc.skipped + (r.skipped ? 1 : 0),
+    }),
+    { fetched: 0, inserted: 0, duplicates: 0, duplicatesUrl: 0, duplicatesTitle: 0, clustered: 0, errors: 0, skipped: 0 },
+  );
+  return { summary, sources: results };
+}
+
+async function handleIngest(request: FastifyRequest, reply: FastifyReply) {
+  const configured = process.env.INGEST_TOKEN;
+  if (!configured) {
+    return reply.code(503).send({ error: 'ingestao nao configurada (INGEST_TOKEN ausente)' });
+  }
+  const provided = extractIngestToken(request);
+  if (!provided || !tokensEqual(provided, configured)) {
+    return reply.code(401).send({ error: 'token de ingestao invalido' });
+  }
+  try {
+    const results = await runIngest({ dryRun: false });
+    return { ok: true, ...summarizeIngest(results) };
+  } catch (err) {
+    request.log.error({ err, msg: 'ingest_endpoint_error' });
+    return reply.code(500).send({ error: 'falha na ingestao', detail: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+app.post('/ingest', handleIngest);
+app.post('/api/ingest', handleIngest);
 
 app.get('/api/sources', async () => {
   const { rows } = await pool.query(

@@ -1,0 +1,45 @@
+# fly.toml — Vasco News no Fly.io (alternativa documentada, NÃO usada ainda).
+# Nenhum deploy foi feito. Para usar: `fly launch` / `fly deploy` com a conta
+# do usuário (ver docs/DEPLOY.md). O nome `vasco-news-api` é um placeholder —
+# se já estiver em uso, troque-o no dashboard/CLI antes do deploy.
+#
+# Dois processos na mesma imagem (Dockerfile multi-stage):
+#   api    — Fastify na porta 3000 (serviço HTTP público)
+#   worker — ingestão na inicialização + a cada 10 min (node-cron, sem HTTP)
+#
+# Variáveis (definir com `fly secrets set`, NUNCA neste arquivo):
+#   DATABASE_URL, YOUTUBE_API_KEY (opcional), ANTHROPIC_API_KEY (opcional),
+#   LLM_DAILY_COST_LIMIT_USD=1
+
+app = "vasco-news-api"
+# Região iad (Ashburn, EUA): é uma das mais baratas da Fly.io. Os preços
+# citados em docs/DEPLOY.md (256 MB = US$ 2,19/mês) valem para iad/ewr;
+# outras regiões (incl. gru/São Paulo) custam mais e podem estourar os
+# US$ 5 de uso do plano Free. Latência maior que gru é aceitável para o
+# ambiente de teste; o app tem cache offline de qualquer forma.
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[processes]
+  api = "node dist/migrate.js && node dist/seed.js && node dist/server.js"
+  worker = "node dist/worker.js"
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["api"]
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
+  processes = ["api"]
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
+  processes = ["worker"]

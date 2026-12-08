@@ -20,6 +20,7 @@ import { checkFeedAllowed } from '../robots.js';
 import { fetchRssFeed, type NormalizedArticle } from './rss.js';
 import { fetchYoutubeChannel } from './youtube.js';
 import { normalizeTitle, isDuplicateTitle } from './dedup.js';
+import { runRetention } from './retention.js';
 
 export interface IngestStats {
   source: string;
@@ -319,6 +320,19 @@ export async function runIngest(opts: {
     { fetched: 0, inserted: 0, duplicatesUrl: 0, duplicatesTitle: 0, clustered: 0, errors: 0, skipped: 0 },
   );
   log({ level: 'info', msg: 'ingest_done', dryRun: opts.dryRun, ...totals });
+
+  // Etapa 3.5 — retenção (DATA_RETENTION_DAYS, padrão 30): remove artigos
+  // com published_at mais antigo que o prazo, ao fim de cada rodada real.
+  // Best-effort: se falhar, só loga — a ingestão não falha por causa dela.
+  // Em dry-run não roda (não toca no banco).
+  if (!opts.dryRun && ctx) {
+    try {
+      const retention = await runRetention(ctx.pool, config.dataRetentionDays);
+      log({ level: 'info', msg: 'retention_done', ...retention });
+    } catch (err) {
+      log({ level: 'error', msg: 'retention_error', err: String(err) });
+    }
+  }
   return results;
 }
 

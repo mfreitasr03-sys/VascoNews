@@ -1,0 +1,49 @@
+# render.yaml — Vasco News no Render (Blueprint).
+# NÃO usado ainda: nenhum deploy foi feito. Para usar: conecte o repositório
+# no dashboard do Render e aplique este Blueprint, ou crie os serviços
+# manualmente com os mesmos comandos.
+#
+# ATENÇÃO (ver docs/DEPLOY.md): o plano Free do Render DORME após
+# inatividade e tem limite de horas/mês — a API acorda devagar (cold start)
+# e NÃO há worker gratuito no Render. Por isso este Blueprint NÃO inclui
+# worker: a ingestão passa a ser via agendador externo chamando
+# POST /ingest (com o token INGEST_TOKEN) a cada 10 min — ver
+# docs/DEPLOY.md, seção "Ingestão sem worker (POST /ingest)".
+#
+# Variáveis que você precisa preencher no dashboard (nunca neste arquivo):
+#   DATABASE_URL — URL do Postgres gerenciado (Supabase ou Neon, ver DEPLOY.md)
+#   YOUTUBE_API_KEY — opcional; sem ela, a ingestão do YouTube é pulada
+#   ANTHROPIC_API_KEY — opcional; sem ela, só as regras (sem custo de LLM)
+#   INGEST_TOKEN — obrigatório; sem ele o POST /ingest recusa tudo com 503.
+#     Gere um valor longo e aleatório (ex.: openssl rand -hex 32).
+#   DATA_RETENTION_DAYS — opcional; padrão 30 (remoção de artigos antigos
+#     ao fim de cada rodada de ingestão)
+
+services:
+  - type: web
+    name: vasco-news-api
+    env: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    # A API escuta na porta injetada pelo Render (PORT); o server.ts já lê PORT.
+    startCommand: sh -c "node dist/migrate.js && node dist/seed.js && node dist/server.js"
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        value: ""
+      - key: INGEST_INTERVAL_MINUTES
+        value: "10"
+      - key: YOUTUBE_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: LLM_DAILY_COST_LIMIT_USD
+        value: "1"
+      - key: INGEST_TOKEN
+        sync: false
+      - key: DATA_RETENTION_DAYS
+        value: "30"
