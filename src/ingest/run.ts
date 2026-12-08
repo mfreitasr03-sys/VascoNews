@@ -153,7 +153,33 @@ export async function storeArticle(
     );
     return { status: 'inserted', clusterId };
   }
-  return { status: 'inserted' };
+  // Sem artigo similar: cluster de 1 (singleton). Todo artigo pertence a um
+  // cluster, mesmo sozinho — antes, só artigos com par similar (Jaccard
+  // >= 0,85) ganhavam cluster e o /feed ficava vazio quando nenhum par
+  // atingia o limiar (observado em produção em 2026-12-08: 284 artigos,
+  // 0 clusters). A visibilidade continua decidida pelo corte de relevância
+  // no /feed (config/relevance.json: feed_cutoff); o cluster sozinho não
+  // torna o artigo visível. O limiar de similaridade NÃO mudou (0,85).
+  const clusterId = await createSingletonCluster(ctx.pool, articleId, article.title);
+  return { status: 'inserted', clusterId };
+}
+
+/** Cria um cluster de 1 artigo (representante = o próprio artigo). */
+export async function createSingletonCluster(
+  pool: pg.Pool,
+  articleId: string,
+  title: string,
+): Promise<string> {
+  const created = await pool.query<{ id: string }>(
+    `INSERT INTO clusters (representative_article_id, title) VALUES ($1,$2) RETURNING id`,
+    [articleId, title],
+  );
+  const clusterId = created.rows[0].id;
+  await pool.query(
+    'INSERT INTO article_clusters (article_id, cluster_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+    [articleId, clusterId],
+  );
+  return clusterId;
 }
 
 async function updateSourceStatus(

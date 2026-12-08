@@ -1,0 +1,197 @@
+// singleton-cluster.test.ts — cluster de 1 (fix do feed vazio).
+//
+// Regra: todo artigo pertence a um cluster, mesmo sozinho. O limiar de
+// similaridade NÃO mudou (Jaccard >= 0,85, 48h).
+//   (a) artigo isolado aparece (ganha cluster de 1 na ingestão);
+//   (b) par similar agrupa no mesmo cluster;
+//   (c) par diferente não agrupa (dois singletons).
+// Backfill: só artigos acima do corte e sem cluster ganham singleton;
+// idempotente (2ª rodada cria 0).
+
+import { describe, it, expect } from 'vitest';
+import { storeArticle } from '../src/ingest/run.js';
+import { backfillSingletonClusters } from '../src/ingest/backfill-clusters.js';
+import { TITLE_SIMILARITY_THRESHOLD, titleSimilarity } from '../src/ingest/dedup.js';
+import type { NormalizedArticle } from '../src/ingest/rss.js';
+import type { SourceConfig } from '../src/config.js';
+
+const source: SourceConfig = {
+  slug: 'vasco-noticias',
+  name: 'Vasco Notícias',
+  type: 'rss',
+  feed_url: 'https://vasconoticias.com.br/feed/',
+  site_url: 'https://vasconoticias.com.br/',
+  category: 'geral',
+  active: true,
+};
+
+function makeArticle(urlHash: string, title: string): NormalizedArticle {
+  return {
+    externalId: urlHash.slice(0, 8),
+    url: `https://vasconoticias.com.br/${urlHash.slice(0, 8)}/`,
+    urlHash,
+    title,
+    excerpt: 'Trecho curto.',
+    imageUrl: null,
+    publishedAt: new Date('2026-12-08T10:00:00.000Z'),
+    lang: 'pt-BR',
+    raw: {},
+  };
+}
+
+// Pool fake em memória: implementa só as queries que storeArticle usa,
+// com a mesma semântica (a checagem de similaridade é feita pelo código
+// real, em cima das linhas que o fake devolve).
+function makeFakePool() {
+  const articles: Array<{ id: string; title: string; urlHash: string; publishedAt: Date }> = [];
+  const clusters: Array<{ id: string; rep: string; title: string }> = [];
+  const links: Array<{ articleId: string; clusterId: string }> = [];
+  let n = 0;
+  const pool = {
+    query: async (sql: string, params?: unknown[]) => {
+      if (sql.includes('INSERT INTO clusters')) {
+        const id = `cluster-${++n}`;
+        clusters.push({ id, rep: String(params?.[0]), title: String(params?.[1]) });
+        return { rows: [{ id }], rowCount: 1 };
+      }
+      if (sql.includes('INSERT INTO article_clusters')) {
+        links.push({ articleId: String(params?.[0]), clusterId: String(params?.[1]) });
+        return { rows: [], rowCount: 1 };
+      }
+      if (sql.includes('INSERT INTO articles')) {
+        const id = `article-${++n}`;
+        articles.push({
+          id,
+          title: String(params?.[4]),
+          urlHash: String(params?.[3]),
+          publishedAt: params?.[7] as Date,
+        });
+        return { rows: [{ id }], rowCount: 1 };
+      }
+      if (sql.includes('FROM articles a')) {
+        // findSimilarInWindow: artigos na janela, exceto o próprio hash.
+        const rows = [...articles]
+          .filter((a) => a.urlHash !== String(params?.[0]))
+          .sort((a, b) => b.publishedAt.getTime() - a.publishedAt.getTime())
+          .slice(0, 500)
+          .map((a) => ({
+            id: a.id,
+            title: a.title,
+            cluster_id: links.find((l) => l.articleId === a.id)?.clusterId ?? null,
+          }));
+        return { rows, rowCount: rows.length };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+  return { pool, articles, clusters, links };
+}
+
+function ctxWith(pool: unknown) {
+  return {
+    pool: pool as never,
+    categoryIds: new Map([['geral', 'cat-geral']]),
+    sourceIds: new Map([['vasco-noticias', 'src-vasco-noticias']]),
+  };
+}
+
+describe('limiar de similaridade', () => {
+  it('continua 0,85 (a correção não baixou o limiar)', () => {
+    expect(TITLE_SIMILARITY_THRESHOLD).toBe(0.85);
+  });
+
+  it('par similar do teste tem Jaccard >= 0,85; par diferente tem 0', () => {
+    const a = 'Vasco anuncia contratação do atacante Carlos Vinicius por empréstimo';
+    const b = 'Vasco anuncia contratação do atacante Carlos Vinicius';
+    const c = 'Palmeiras contrata técnico português para 2027';
+    expect(titleSimilarity(a, b)).toBeGreaterThanOrEqual(0.85);
+    expect(titleSimilarity(a, c)).toBe(0);
+  });
+});
+
+describe('storeArticle — cluster de 1', () => {
+  it('(a) artigo isolado ganha cluster de 1 com ele como representante', async () => {
+    const { pool, clusters, links } = makeFakePool();
+    const ctx = ctxWith(pool);
+    const res = await storeArticle(ctx, source, makeArticle('a'.repeat(64), 'Vasco vence o Flamengo por 2 a 0 em São Januário'));
+    expect(res.status).toBe('inserted');
+    expect(res.clusterId).toBeDefined();
+    expect(clusters).toHaveLength(1);
+    expect(clusters[0].rep).toBe('article-1');
+    expect(links).toEqual([{ articleId: 'article-1', clusterId: res.clusterId }]);
+  });
+
+  it('(b) par similar agrupa no mesmo cluster (sem criar outro)', async () => {
+    const { pool, clusters, links } = makeFakePool();
+    const ctx = ctxWith(pool);
+    const first = await storeArticle(
+      ctx, source,
+      makeArticle('b'.repeat(64), 'Vasco anuncia contratação do atacante Carlos Vinicius por empréstimo'),
+    );
+    const second = await storeArticle(
+      ctx, source,
+      makeArticle('c'.repeat(64), 'Vasco anuncia contratação do atacante Carlos Vinicius'),
+    );
+    expect(second.clusterId).toBe(first.clusterId);
+    expect(clusters).toHaveLength(1);
+    expect(links).toHaveLength(2);
+    expect(links.map((l) => l.clusterId)).toEqual([first.clusterId, first.clusterId]);
+  });
+
+  it('(c) par diferente não agrupa: dois singletons', async () => {
+    const { pool, clusters, links } = makeFakePool();
+    const ctx = ctxWith(pool);
+    const first = await storeArticle(
+      ctx, source,
+      makeArticle('d'.repeat(64), 'Vasco vence o Flamengo por 2 a 0 em São Januário'),
+    );
+    const second = await storeArticle(
+      ctx, source,
+      makeArticle('e'.repeat(64), 'Palmeiras contrata técnico português para 2027'),
+    );
+    expect(second.clusterId).not.toBe(first.clusterId);
+    expect(clusters).toHaveLength(2);
+    expect(links).toHaveLength(2);
+  });
+});
+
+describe('backfillSingletonClusters', () => {
+  it('cria singleton só para acima do corte e sem cluster; 2ª rodada cria 0', async () => {
+    const seen: Array<{ sql: string; params?: unknown[] }> = [];
+    let call = 0;
+    const pool = {
+      query: async (sql: string, params?: unknown[]) => {
+        seen.push({ sql, params });
+        if (sql.includes('FROM articles a')) {
+          call++;
+          // 1ª rodada: 2 candidatos; 2ª rodada: nenhum (idempotente).
+          if (call === 1) {
+            return {
+              rows: [
+                { id: 'art-1', title: 'Vasco vence o Flamengo' },
+                { id: 'art-2', title: 'Vasco anuncia reforço' },
+              ],
+              rowCount: 2,
+            };
+          }
+          return { rows: [], rowCount: 0 };
+        }
+        if (sql.includes('INSERT INTO clusters')) {
+          return { rows: [{ id: `cluster-${seen.length}` }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      },
+    };
+    const first = await backfillSingletonClusters(pool as never, 50);
+    expect(first).toEqual({ examined: 2, created: 2 });
+    const second = await backfillSingletonClusters(pool as never, 50);
+    expect(second).toEqual({ examined: 0, created: 0 });
+
+    const candidateQuery = seen.find((s) => s.sql.includes('FROM articles a'));
+    expect(candidateQuery).toBeDefined();
+    // Só acima do corte (COALESCE 0 para sem score) e sem vínculo.
+    expect(candidateQuery?.sql).toContain('COALESCE(sc.relevance_score, 0) >= $1');
+    expect(candidateQuery?.sql).toContain('NOT EXISTS');
+    expect(candidateQuery?.params).toEqual([50]);
+  });
+});
