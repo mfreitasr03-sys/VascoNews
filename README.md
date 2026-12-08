@@ -1,4 +1,4 @@
-# Vasco News — Etapa 1: Fundação
+# Vasco News — Etapas 1 e 2: Fundação + Inteligência
 
 Agregador **independente (não oficial)** de notícias, vídeos e redes sobre o
 Vasco da Gama em um único feed rápido e limpo.
@@ -32,10 +32,60 @@ Vasco da Gama em um único feed rápido e limpo.
 - **Infra**: `docker-compose.yml` (Postgres 16, Redis 7, app, worker) e
   `Dockerfile`.
 
+## Etapa 2 — Inteligência
+
+Verificação completa em [`ETAPA2-VERIFICACAO.md`](ETAPA2-VERIFICACAO.md)
+(logs em `ETAPA2-LOGS/`). Resumo:
+
+- **Relevância Vasco 0–100** por regras baratas com palavras-chave
+  configuráveis (`config/relevance.json`: `vasco`, São Januário, nomes de
+  elenco/comissão confirmados nos artigos ingeridos — nada fixo no código).
+  Banda ambígua `[25, 70)` vai para o LLM; fora dela, valem as regras.
+  Corte do feed: 50 — abaixo do corte o artigo some do feed, mas não é
+  apagado.
+- **Categorias**: `jogo`, `mercado-da-bola`, `base`, `saf`, `bastidores`,
+  `torcida`, `outros` (principal + até 2 secundárias, em
+  `config/categories.json`). Artigo irrelevante sempre cai em `outros`.
+- **Clusters**: mesmo fato por similaridade de título (Jaccard `≥ 0,5`) ou
+  pessoa compartilhada + similaridade `≥ 0,25`, em janela de 72h
+  (`config/clustering.json`). Representante = maior relevância.
+- **Resumo** de até 2 linhas, extrativo (trecho do representante ou título),
+  nunca inventa fatos. Fonte e link original sempre exibidos.
+- **Cache em Postgres** (migration `002_intelligence.sql`): `article_scores`
+  (classificação por artigo + `content_hash`) e `ai_cache` (toda resposta de
+  IA por hash do conteúdo, com modelo, tokens e custo — nunca só em memória).
+- **LLM** (`src/llm/client.ts`): interface substituível + `AnthropicClient`
+  (API Anthropic, `claude-haiku-5-5`, chave só por `ANTHROPIC_API_KEY`) +
+  `MockClient` (devolve as regras, custo zero). Lotes de até 10, limite
+  diário de custo por env (`LLM_DAILY_COST_LIMIT_USD`, padrão US$ 1,00).
+  Sem chave ou com falha, segue só com regras (fallback logado).
+- **Novos endpoints**: `GET /feed` (um card por cluster, com filtro
+  `?category=`) e `GET /clusters/:id` (+ aliases `/api/*`).
+- **Avaliação** (`data/eval-60.jsonl`, 60 artigos reais rotulados):
+  relevância **100% (60/60)**; categoria **96,7% (58/60)** geral e
+  **93,5% (29/31)** entre os relevantes — os mesmos números com regras e
+  com mock (o conjunto não tem ambíguos; o mock devolve as regras).
+- **Custo estimado: US$ 0,00–0,05 por 1.000 artigos** (só os ambíguos vão ao
+  LLM; taxa medida no corpus: 0%; pior caso 100% ambíguos ≈ US$ 0,042).
+  Preço verificado na doc oficial da Anthropic em 2026-12-08 (Haiku 5.5:
+  US$ 0,10 / MTok entrada + US$ 0,50 / MTok saída).
+- **LLM real NÃO validado** (sem `ANTHROPIC_API_KEY` no ambiente).
+- **Testes: 98** (vitest), incluindo integração real contra o Postgres
+  local (cache em Postgres) e regressão de cursor.
+- **Incidente:** a VM reiniciou em 2026-12-08 ~14:01 UTC e o Postgres 16
+  instalado via apt sumiu com os dados; o banco foi reconstruído com os
+  binários 17.7 de `~/workspace/tools/pg` (re-ingestão: 318 artigos) e o
+  caminho de recuperação está em `~/workspace/tools/rebuild-vasco-pg.sh`
+  (ver `ETAPA2-VERIFICACAO.md` §9).
+
 ## Arquitetura
 
 ```
 config/sources.config.json   <- únicas fontes (nada fixo no código)
+config/relevance.json        <- pesos, cortes e sinais de relevância (Etapa 2)
+config/categories.json       <- palavras-chave de categoria (Etapa 2)
+config/clustering.json       <- limiares e janela de cluster (Etapa 2)
+config/llm.json              <- modelo, lote, limite diário, preços (Etapa 2)
 src/config.ts                <- env + JSON de fontes
 src/db.ts                    <- pg Pool
 src/robots.ts                <- robots.txt (cache 24h)
@@ -44,10 +94,14 @@ src/ingest/rss.ts            <- fetch + parse + normalização
 src/ingest/dedup.ts          <- url_hash + similaridade de título
 src/ingest/youtube.ts        <- YouTube Data API v3
 src/ingest/run.ts            <- rodada de ingestão (concorrência 3)
+src/intelligence/            <- relevância, categorias, clusters, resumo,
+                                cache em Postgres, pipeline (Etapa 2)
+src/llm/client.ts            <- interface LLM + Anthropic + Mock (Etapa 2)
 src/worker.ts                <- agenda a cada 10 min
-src/server.ts                <- API Fastify
+src/server.ts                <- API Fastify (inclui /feed e /clusters/:id)
 src/seed.ts / src/migrate.ts <- seed e migrations
 db/migrations/001_init.sql   <- schema
+db/migrations/002_intelligence.sql <- article_scores, ai_cache, torcida/outros
 test/                        <- vitest + fixtures
 ```
 
@@ -104,8 +158,10 @@ npm run ingest:dry-run
 ## Como testar
 
 ```bash
-npm test        # 42 testes (vitest, sem rede externa)
+npm test        # 98 testes (vitest; 5 de integração usam o Postgres local)
 npm run build   # tsc
+npm run eval -- --mode mock   # avaliação nos 60 artigos rotulados (regras + mock)
+npm run classify -- --llm mock --limit 10   # pipeline com cliente simulado
 bash scripts/check-sources.sh   # verifica todos os feeds e o YouTube
 ```
 
@@ -128,6 +184,9 @@ curl "localhost:3000/articles?source=vasco-noticias&from=2026-12-01&to=2026-12-3
 curl "localhost:3000/articles?q=vasco"
 curl localhost:3000/sources
 curl localhost:3000/ingestion/status
+curl "localhost:3000/feed?limit=5"
+curl "localhost:3000/feed?category=mercado-da-bola"
+curl localhost:3000/clusters/<id-do-cluster>
 ```
 
 ## Endpoints
@@ -138,14 +197,16 @@ curl localhost:3000/ingestion/status
 | GET | `/articles` | Lista paginada (cursor). Filtros: `source`, `category`, `q`, `from`, `to`, `limit` |
 | GET | `/articles/:id` | Detalhe de um artigo |
 | GET | `/articles/:id/related` | Artigos do mesmo cluster |
+| GET | `/feed` | Um card por cluster (relevância ≥ corte). Filtros: `category`, `limit`, cursor |
+| GET | `/clusters/:id` | Detalhe do cluster com todos os artigos |
 | GET | `/sources` | Fontes configuradas |
 | GET | `/categories` | Categorias |
 | GET | `/ingestion/status` | Última coleta por fonte, sucessos/falhas, `last_error` |
 
-As rotas `/api/articles`, `/api/articles/:id`, `/api/sources` e
-`/api/categories` são aliases das mesmas rotas. Todas as respostas trazem o
-header `X-Vasco-News-Disclaimer` e só incluem título, trecho curto,
-miniatura, fonte, data e link original.
+As rotas `/api/articles`, `/api/articles/:id`, `/api/sources`,
+`/api/categories`, `/api/feed` e `/api/clusters/:id` são aliases das mesmas
+rotas. Todas as respostas trazem o header `X-Vasco-News-Disclaimer` e só
+incluem título, trecho curto, miniatura, fonte, data e link original.
 
 ## Como adicionar/remover uma fonte
 
@@ -187,17 +248,23 @@ aceita login por senha).
 
 ## Riscos e pendências
 
+- **`docker compose up` não foi validado** (sem Docker na VM) — pendência
+  herdada da Etapa 1, mantida na Etapa 2. O `docker-compose.yml` (Postgres
+  16) está atualizado; o banco foi validado com Postgres local (17.7 após o
+  rebuild, ver abaixo).
+- **Postgres local agora é 17.7, não 16**: a VM reiniciou em 2026-12-08 e o
+  Postgres 16 instalado via apt sumiu com os dados; o banco foi
+  reconstruído com os binários 17.7 de `~/workspace/tools/pg` (re-ingestão:
+  318 artigos) e o caminho de recuperação está em
+  `~/workspace/tools/rebuild-vasco-pg.sh` — ver `ETAPA2-VERIFICACAO.md` §9.
+  O data dir continua fora de `~/workspace`, então o banco local segue
+  efêmero entre reinícios da VM.
+- **LLM real não validado** (sem `ANTHROPIC_API_KEY`): a Etapa 2 foi
+  validada com regras + cliente simulado. Para validar a chamada real:
+  definir a chave e rodar `npm run classify -- --llm anthropic --limit 20`.
 - **6 fontes marcadas `active: false`** (GE Vasco, Lance!, UOL, Gazeta,
   2 canais YouTube): rede da VM bloqueia os domínios ou `channel_id` não
   resolvido — ver lista completa em `ETAPA1-VERIFICACAO.md`.
 - **Sem scraping**: só RSS/API nesta etapa (regra do projeto).
-- **Postgres local indisponível na VM** (sem Docker; `apt install
-  postgresql-16` em andamento sem concluir até o fechamento): migration e
-  escrita em banco ainda **não** foram executadas de ponta a ponta — ver
-  `ETAPA1-VERIFICACAO.md`. A ingestão foi validada em dry-run real (352
-  artigos de 9 feeds) e a API foi validada com pool mockado nos testes.
-- **Relevância Vasco**: os feeds gerais (ESPN, CNN, etc.) trazem notícias de
-  todos os times; a classificação de relevância é da **Etapa 2**.
-- **Clustering completo** e resumo por IA ficam para a **Etapa 2**.
 - **Timeout RSS**: o padrão subiu de 10s para 20s (`RSS_FETCH_TIMEOUT_MS`)
   porque o proxy de saída da VM é lento; em rede direta 10s bastam.

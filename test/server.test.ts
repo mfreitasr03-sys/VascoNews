@@ -48,6 +48,11 @@ describe('cursor de paginação', () => {
   it('cursor inválido retorna null', () => {
     expect(decodeCursor('!!!not-base64!!!')).toBeNull();
   });
+
+  it('aceita Date do driver pg e normaliza para ISO (regressão: página 2 com 500)', () => {
+    const c = encodeCursor(new Date('2026-12-08T13:00:00.000Z'), 'abc-123');
+    expect(decodeCursor(c)).toEqual({ publishedAt: '2026-12-08T13:00:00.000Z', id: 'abc-123' });
+  });
 });
 
 describe('toPublicArticle', () => {

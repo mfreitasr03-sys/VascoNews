@@ -10,6 +10,7 @@ import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify';
 import { loadConfig } from './config.js';
 import { getPool, closePool } from './db.js';
 import { Cache } from './cache.js';
+import { loadIntelligenceConfig } from './intelligence/config.js';
 
 export const DISCLAIMER =
   'Projeto independente, sem vinculo oficial com o Club de Regatas Vasco da Gama';
@@ -17,6 +18,7 @@ export const DISCLAIMER =
 const config = loadConfig();
 const pool = getPool(config.databaseUrl);
 const cache = new Cache(config.redisUrl);
+const intelConfig = loadIntelligenceConfig();
 
 const app = Fastify({ logger: true });
 
@@ -69,8 +71,39 @@ const ARTICLE_SELECT = `
        LIMIT 1
     ) c ON true`;
 
-export function encodeCursor(publishedAt: string | null, id: string): string {
-  return Buffer.from(`${publishedAt ?? ''}|${id}`).toString('base64url');
+// ATENÇÃO: não acrescente colunas a ARTICLE_SELECT com `, ...` depois dele —
+// o texto termina em `) c ON true` (cláusula FROM), e a vírgula cairia no
+// FROM, não no SELECT (foi o bug do /feed: "missing FROM-clause entry for
+// table sc"). Para membros de cluster, use esta variante completa.
+const ARTICLE_SELECT_WITH_SCORE = `
+  SELECT a.id, a.title, a.excerpt, a.image_url, a.published_at, a.url,
+         s.slug AS source_slug, s.name AS source_name,
+         c.slug AS category_slug, c.name AS category_name,
+         COALESCE(sc.relevance_score, 0) AS relevance_score
+    FROM articles a
+    JOIN sources s ON s.id = a.source_id
+    LEFT JOIN LATERAL (
+      SELECT cat.slug, cat.name
+        FROM article_categories ac
+        JOIN categories cat ON cat.id = ac.category_id
+       WHERE ac.article_id = a.id
+       ORDER BY cat.slug
+       LIMIT 1
+    ) c ON true
+    LEFT JOIN article_scores sc ON sc.article_id = a.id`;
+
+export function encodeCursor(publishedAt: string | Date | null, id: string): string {
+  return Buffer.from(`${toCursorTimestamp(publishedAt)}|${id}`).toString('base64url');
+}
+
+/**
+ * O driver pg devolve timestamptz como Date (não string). Interpolar um Date
+ * no cursor geraria "Mon Dec 07 2026 19:15:36 GMT+0000 (...)", que o Postgres
+ * rejeita ao decodificar (erro 22007, página 2 com 500). Normaliza para ISO.
+ */
+export function toCursorTimestamp(value: string | Date | null): string {
+  if (!value) return '';
+  return value instanceof Date ? value.toISOString() : value;
 }
 
 export function decodeCursor(cursor: string): { publishedAt: string | null; id: string } | null {
@@ -243,6 +276,198 @@ app.get('/api/articles/:id/related', async (request, reply) => {
   }
   return { articles: rows.map(toPublicArticle) };
 });
+
+// ---------------------------------------------------------------------------
+// Etapa 2 — feed por cluster.
+//
+// GET /feed: um card por cluster (mesmo fato), com a fonte principal e as
+// demais listadas. Ordenado por data mais recente do cluster e relevância.
+// Só entram clusters cuja maior relevância >= corte configurável
+// (config/relevance.json: feed_cutoff). Artigos abaixo do corte ficam
+// ocultos no feed, mas NÃO são apagados — continuam em /articles.
+// Filtro: ?category=<slug> (categoria principal do representante).
+// ---------------------------------------------------------------------------
+
+interface ClusterCardRow {
+  id: string;
+  title: string;
+  summary: string | null;
+  // O driver pg devolve timestamptz como Date; o cursor normaliza para ISO.
+  latest_published_at: string | Date | null;
+  max_relevance: number;
+  rep_article_id: string;
+  rep_category: string | null;
+}
+
+interface ClusterMemberRow extends ArticleRow {
+  relevance_score: number | null;
+}
+
+export function encodeFeedCursor(
+  latestPublishedAt: string | Date | null,
+  maxRelevance: number,
+  id: string,
+): string {
+  return Buffer.from(
+    `${toCursorTimestamp(latestPublishedAt)}|${maxRelevance}|${id}`,
+  ).toString('base64url');
+}
+
+export function decodeFeedCursor(
+  cursor: string,
+): { latestPublishedAt: string | null; maxRelevance: number; id: string } | null {
+  try {
+    const decoded = Buffer.from(cursor, 'base64url').toString('utf8');
+    const [latest, maxRel, id] = decoded.split('|');
+    if (!id || Number.isNaN(Number(maxRel))) return null;
+    return { latestPublishedAt: latest || null, maxRelevance: Number(maxRel), id };
+  } catch {
+    return null;
+  }
+}
+
+const CLUSTER_LIST_SQL = `
+  SELECT c.id, c.title, c.summary,
+         agg.latest_published_at, agg.max_relevance,
+         rep.article_id AS rep_article_id, rep.primary_category AS rep_category
+    FROM clusters c
+    JOIN (
+      SELECT ac.cluster_id,
+             MAX(a.published_at) AS latest_published_at,
+             MAX(COALESCE(sc.relevance_score, 0)) AS max_relevance
+        FROM article_clusters ac
+        JOIN articles a ON a.id = ac.article_id
+        LEFT JOIN article_scores sc ON sc.article_id = a.id
+       GROUP BY ac.cluster_id
+    ) agg ON agg.cluster_id = c.id
+    JOIN LATERAL (
+      SELECT a.id AS article_id, sc.primary_category
+        FROM article_clusters ac2
+        JOIN articles a ON a.id = ac2.article_id
+        LEFT JOIN article_scores sc ON sc.article_id = a.id
+       WHERE ac2.cluster_id = c.id
+       ORDER BY COALESCE(sc.relevance_score, 0) DESC,
+                a.published_at ASC NULLS LAST, a.id ASC
+       LIMIT 1
+    ) rep ON true`;
+
+async function listFeed(request: FastifyRequest, reply: FastifyReply) {
+  const query = request.query as Record<string, string | undefined>;
+  const limit = Math.min(Math.max(Number.parseInt(query.limit ?? '20', 10) || 20, 1), 100);
+  const category = query.category;
+  const cursor = query.cursor ? decodeFeedCursor(query.cursor) : null;
+  if (query.cursor && !cursor) {
+    return reply.code(400).send({ error: 'cursor invalido' });
+  }
+  const cutoff = intelConfig.relevance.feed_cutoff;
+
+  const where: string[] = ['agg.max_relevance >= $1'];
+  const params: unknown[] = [cutoff];
+  if (category) {
+    params.push(category);
+    where.push(`rep.primary_category = $${params.length}`);
+  }
+  if (cursor) {
+    params.push(cursor.latestPublishedAt, cursor.maxRelevance, cursor.id);
+    where.push(
+      `(agg.latest_published_at, agg.max_relevance, c.id) < ($${params.length - 2}, $${params.length - 1}, $${params.length})`,
+    );
+  }
+  params.push(limit + 1);
+  const { rows } = await pool.query<ClusterCardRow>(
+    `${CLUSTER_LIST_SQL} WHERE ${where.join(' AND ')}
+     ORDER BY agg.latest_published_at DESC NULLS LAST, agg.max_relevance DESC, c.id DESC
+     LIMIT $${params.length}`,
+    params,
+  );
+
+  const hasMore = rows.length > limit;
+  const page = hasMore ? rows.slice(0, limit) : rows;
+  const clusters = [];
+  for (const row of page) {
+    const { rows: members } = await pool.query<ClusterMemberRow>(
+      `${ARTICLE_SELECT_WITH_SCORE}
+        JOIN article_clusters acl ON acl.article_id = a.id
+       WHERE acl.cluster_id = $1
+       ORDER BY COALESCE(sc.relevance_score, 0) DESC, a.published_at DESC NULLS LAST`,
+      [row.id],
+    );
+    const rep = members.find((m) => m.id === row.rep_article_id) ?? members[0];
+    const sources = [...new Map(members.map((m) => [m.source_slug, { slug: m.source_slug, name: m.source_name }])).values()];
+    clusters.push({
+      id: row.id,
+      title: row.title,
+      summary: row.summary,
+      relevance: row.max_relevance,
+      primary_category: row.rep_category,
+      published_at: row.latest_published_at,
+      representative: rep ? { ...toPublicArticle(rep), relevance_score: rep.relevance_score } : null,
+      sources,
+      articles: members.map((m) => ({
+        id: m.id,
+        title: m.title,
+        url: m.url,
+        published_at: m.published_at,
+        relevance_score: m.relevance_score,
+        source: { slug: m.source_slug, name: m.source_name },
+      })),
+    });
+  }
+  const last = page[page.length - 1];
+  return {
+    clusters,
+    next_cursor:
+      hasMore && last
+        ? encodeFeedCursor(last.latest_published_at, last.max_relevance, last.id)
+        : null,
+  };
+}
+
+app.get('/feed', listFeed);
+app.get('/api/feed', listFeed);
+
+async function getCluster(request: FastifyRequest, reply: FastifyReply) {
+  const { id } = request.params as { id: string };
+  const { rows } = await pool.query<ClusterCardRow>(
+    `${CLUSTER_LIST_SQL} WHERE c.id = $1`,
+    [id],
+  );
+  const row = rows[0];
+  if (!row) return reply.code(404).send({ error: 'cluster nao encontrado' });
+  const { rows: members } = await pool.query<ClusterMemberRow>(
+    `${ARTICLE_SELECT_WITH_SCORE}
+      JOIN article_clusters acl ON acl.article_id = a.id
+     WHERE acl.cluster_id = $1
+     ORDER BY COALESCE(sc.relevance_score, 0) DESC, a.published_at DESC NULLS LAST`,
+    [id],
+  );
+  const rep = members.find((m) => m.id === row.rep_article_id) ?? members[0];
+  const sources = [...new Map(members.map((m) => [m.source_slug, { slug: m.source_slug, name: m.source_name }])).values()];
+  return {
+    id: row.id,
+    title: row.title,
+    summary: row.summary,
+    relevance: row.max_relevance,
+    primary_category: row.rep_category,
+    published_at: row.latest_published_at,
+    representative: rep ? { ...toPublicArticle(rep), relevance_score: rep.relevance_score } : null,
+    sources,
+    articles: members.map((m) => ({
+      id: m.id,
+      title: m.title,
+      excerpt: m.excerpt,
+      image_url: m.image_url,
+      url: m.url,
+      published_at: m.published_at,
+      relevance_score: m.relevance_score,
+      source: { slug: m.source_slug, name: m.source_name },
+      category: m.category_slug ? { slug: m.category_slug, name: m.category_name } : null,
+    })),
+  };
+}
+
+app.get('/clusters/:id', getCluster);
+app.get('/api/clusters/:id', getCluster);
 
 const isMain = import.meta.url === `file://${process.argv[1]}`;
 if (isMain) {
