@@ -25,12 +25,10 @@ export interface Sponsor {
 }
 
 /**
- * Link do botão do Sócio Torcedor — PENDENTE de confirmação de Marlon.
- * NÃO inventar a URL oficial: enquanto o link for este placeholder, o
- * botão aparece desativado (ver SponsorBanner). Preencher aqui quando o
- * endereço real for confirmado.
+ * Link do botão do Sócio Torcedor — site oficial confirmado por Marlon
+ * em 2026-12-09: https://sociogigante.com/
  */
-export const TODO_SOCIO_LINK = 'TODO_SOCIO_LINK';
+export const SOCIO_LINK = 'https://sociogigante.com/';
 
 export const SPONSORS: Sponsor[] = [
   {
@@ -39,7 +37,7 @@ export const SPONSORS: Sponsor[] = [
     titleAccent: 'GIGANTE',
     subtitle: 'Faça parte do time fora de campo',
     ctaLabel: 'QUERO SER SÓCIO',
-    ctaLink: TODO_SOCIO_LINK,
+    ctaLink: SOCIO_LINK,
   },
 ];
 

@@ -1,9 +1,9 @@
-import { getActiveSponsor, TODO_SOCIO_LINK, type Sponsor } from '../config/sponsors';
+import { getActiveSponsor, type Sponsor } from '../config/sponsors';
 
 function SponsorAd({ sponsor }: { sponsor: Sponsor }) {
-  // Enquanto o link real não for confirmado, o botão fica desativado em
-  // vez de apontar para uma URL inventada.
-  const linkReady = sponsor.ctaLink !== TODO_SOCIO_LINK;
+  // Sem link (string vazia), o botão fica desativado em vez de apontar
+  // para uma URL inventada.
+  const linkReady = sponsor.ctaLink !== '';
   return (
     <section
       className="sponsor-banner"
@@ -31,7 +31,7 @@ function SponsorAd({ sponsor }: { sponsor: Sponsor }) {
           type="button"
           className="btn btn-primary sponsor-cta"
           disabled
-          title="Link do Sócio Torcedor aguardando confirmação"
+          title="Link do patrocinador indisponível"
         >
           {sponsor.ctaLabel}
         </button>
@@ -40,17 +40,16 @@ function SponsorAd({ sponsor }: { sponsor: Sponsor }) {
   );
 }
 
-/** Hero do feed (3.6a) — volta a aparecer quando não há patrocinador ativo. */
+/** Hero do feed (3.6a, logo final 3.6c) — volta a aparecer quando não há
+ * patrocinador ativo. */
 function HeroFallback() {
   return (
     <section className="hero" aria-label="Últimas do Gigante">
-      <span className="hero-mark" aria-hidden="true">
-        VN
-      </span>
+      <img className="hero-logo" src="/logo.svg" alt="Vasco News — Portal independente" />
       <h1 className="hero-title">
         Últimas do <span className="hero-accent">Gigante</span>
       </h1>
-      <p className="hero-sub">Agregador independente · não oficial</p>
+      <p className="hero-sub">Portal independente · não oficial</p>
     </section>
   );
 }

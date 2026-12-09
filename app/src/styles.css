@@ -123,20 +123,13 @@ select:focus-visible {
   min-width: 0;
 }
 
-.brand-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+/* Logo final (3.6c): ícone com a faixa branca e o VN em vermelho. */
+.brand-mark-img {
+  display: block;
   width: 40px;
   height: 40px;
   flex: none;
   border-radius: 10px;
-  background: var(--accent-solid);
-  color: var(--accent-contrast);
-  font-family: 'Oswald', 'Archivo', system-ui, sans-serif;
-  font-weight: 700;
-  font-size: 17px;
-  letter-spacing: 0.5px;
 }
 
 .brand-name {
@@ -222,20 +215,12 @@ select:focus-visible {
     var(--surface);
 }
 
-.hero-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 48px;
-  height: 48px;
+/* Logo final (3.6c) no hero. */
+.hero-logo {
+  display: block;
+  width: min(300px, 100%);
+  height: auto;
   margin-bottom: 12px;
-  border-radius: 12px;
-  background: var(--accent-solid);
-  color: var(--accent-contrast);
-  font-family: 'Oswald', 'Archivo', system-ui, sans-serif;
-  font-weight: 700;
-  font-size: 20px;
-  letter-spacing: 0.5px;
 }
 
 .hero-title {
@@ -252,6 +237,14 @@ select:focus-visible {
   margin: 0;
   font-size: 14px;
   color: var(--muted);
+}
+
+/* Logo final (3.6c) na seção Sobre. */
+.about-logo {
+  display: block;
+  width: min(260px, 100%);
+  height: auto;
+  margin: 0 0 12px;
 }
 
 /* Banner de patrocínio no lugar do hero (3.6d, só na aba Feed).
@@ -818,21 +811,4 @@ select:focus-visible {
 .tab-icon {
   font-size: 20px;
   line-height: 1;
-}
-
-.theme-toggle {
-  flex: none;
-}
-
-@media (min-width: 720px) {
-  .app-main {
-    padding: 20px calc(16px + env(safe-area-inset-right)) 32px
-      calc(16px + env(safe-area-inset-left));
-  }
-  .tab-bar {
-    left: 50%;
-    right: auto;
-    transform: translateX(-50%);
-    width: min(640px, calc(100% - 24px));
-  }
 }

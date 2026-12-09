@@ -66,12 +66,10 @@ export function App() {
     <div className="app">
       <header className="app-header">
         <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            VN
-          </span>
+          <img className="brand-mark-img" src="/icon.svg" alt="" aria-hidden="true" />
           <div>
             <h1 className="brand-name">Vasco News</h1>
-            <p className="brand-sub">Agregador independente · não oficial</p>
+            <p className="brand-sub">Portal independente · não oficial</p>
           </div>
         </div>
         <button
@@ -133,9 +131,7 @@ export function App() {
               setTab(t.id);
             }}
           >
-            <span className="tab-icon" aria-hidden="true">
-              {t.icon}
-            </span>
+            <span className="tab-icon" aria-hidden="true">{t.icon}</span>
             <span className="tab-label">{t.label}</span>
           </button>
         ))}

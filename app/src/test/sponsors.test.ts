@@ -3,7 +3,6 @@ import {
   getActiveSponsor,
   isSponsorActive,
   SPONSORS,
-  TODO_SOCIO_LINK,
   type Sponsor,
 } from '../config/sponsors';
 
@@ -23,8 +22,8 @@ describe('patrocinadores', () => {
     expect(active?.titleAccent).toBe('GIGANTE');
   });
 
-  it('o link do Sócio Torcedor está marcado como pendente', () => {
-    expect(SPONSORS[0]?.ctaLink).toBe(TODO_SOCIO_LINK);
+  it('o link do Sócio Torcedor é o site oficial', () => {
+    expect(SPONSORS[0]?.ctaLink).toBe('https://sociogigante.com/');
   });
 
   it('respeita início e fim da veiculação', () => {
