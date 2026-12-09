@@ -15,10 +15,11 @@ Vasco da Gama em um único feed rápido e limpo.
   `clusters`, `article_clusters` (apoio ao agrupamento),
   `users`, `favorites`, `preferences`. Índices por data, fonte e busca
   full-text em português (`tsvector` + GIN). Trigger mantém o `search_vector`.
-- **Ingestão RSS** de 9 fontes verificadas (ver `config/sources.config.json`),
+- **Ingestão RSS** de 10 fontes verificadas (ver `config/sources.config.json`),
   com checagem de `robots.txt` (cache 24h), normalização, dedup por hash da
   URL + similaridade de título (Jaccard, threshold 0,85, janela 48h) e vínculo
-  básico de cluster.
+  básico de cluster. O Netvasco (10ª fonte) entra com filtro de Fonte: só
+  matérias republicadas de GE, X, Lance, UOL ou Gazeta (migration 010).
 - **Ingestão YouTube** via Data API v3 (canais configuráveis; sem
   `YOUTUBE_API_KEY` o ingestor apenas loga `skipped` e não quebra).
 - **Worker agendado** a cada 10 min (`node-cron`, sem depender de cron do SO),

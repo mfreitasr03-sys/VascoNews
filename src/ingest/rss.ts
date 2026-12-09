@@ -18,6 +18,12 @@ export interface NormalizedArticle {
   // (source + link) continua obrigatória. Gravado em
   // articles.original_author pela ingestão (src/ingest/run.ts).
   author: string | null;
+  // Fonte primária (só Netvasco, migration 010 — ver src/ingest/fonte.ts):
+  // chave do veículo original ("ge" | "x" | "lance" | "uol" | "gazeta")
+  // e o texto completo do marcador "Fonte:". NULL nas demais fontes.
+  // Gravados em articles.primary_source / primary_source_raw.
+  primarySource?: string | null;
+  primarySourceRaw?: string | null;
   raw: Record<string, unknown>;
 }
 
@@ -118,6 +124,8 @@ export function normalizeRssItem(
     publishedAt: publishedAt && !Number.isNaN(publishedAt.getTime()) ? publishedAt : null,
     lang: 'pt-BR',
     author,
+    primarySource: null,
+    primarySourceRaw: null,
     raw: item as unknown as Record<string, unknown>,
   };
 }

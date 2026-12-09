@@ -888,3 +888,69 @@ sub-segundo. O HIT (cache TTL 60 s, PR #20) continua ~0,4 s. A
 medição local prova a eliminação do N+1 e a identidade das respostas;
 o número final em produção precisa ser medido no deploy (o alvo do
 plano é MISS `limit=20` < 1,5 s e `limit=50` < 3,0 s).
+
+## Netvasco como 10ª fonte, com filtro de Fonte e só fonte primária (2026-12-09)
+
+Decisão do Marlon (2026-12-09 ~10:47 -03): buscar do Netvasco, mas
+selecionar apenas o que ele republica de X, GE/Vasco, Lance, UOL e
+Gazeta. E observação dele (~10:48 -03, primordial): no Vasco News,
+essas matérias indicam APENAS a fonte primária (o veículo original),
+NUNCA "Netvasco" — o Netvasco é só o canal de coleta, invisível ao
+leitor.
+
+O que foi verificado ao vivo em 2026-12-09 (~10:42 -03): o feed
+https://www.netvasco.com.br/news/rss.xml existe e funciona (HTTP 200,
+RSS 2.0, canal "NETVASCO - Últimas Notícias", 42 itens, atualizado
+10:32 -03). Os 404 de 2026-12-08 foram nos caminhos errados (/rss.xml,
+/feed); o feed real é /news/rss.xml, linkado na home. O robots.txt do
+Netvasco bloqueia só Bingbot/AhrefsBot/SemrushBot/MJ12bot — sem
+bloqueio genérico, e o check de robots.txt existente passa.
+
+Como a seleção funciona: o feed do Netvasco não traz a origem num
+campo do RSS — cada item traz "Fonte: <nome>" no fim do corpo da
+descrição (47 ocorrências em 42 itens). O filtro (src/ingest/fonte.ts,
+só para fontes com `allowed_fonte` em config) extrai o marcador,
+normaliza (minúsculas, sem acentos) e casa com a allow-list
+["ge", "x", "lance", "uol", "gazeta"]. Vale o ÚLTIMO marcador: os
+itens com mais de um (3 de 43) trazem um "Fonte:" por bloco de mídia
+embutido, e o último é a linha de crédito que fecha o corpo; nos 3
+casos, todos os marcadores eram da mesma família, então a escolha não
+muda nenhuma admissão hoje. Item sem marcador é descartado (origem
+não comprovável). Descarte contado como `skippedFonte` (log +
+/ingestion/status). Janela de 09/12: GE 7, X ~15, NETVASCO 4,
+Instagram ~7, Youtube ~5, VDG-Cast 1, site oficial 1, Jogada10 1,
+FFSERJ 2 — Lance, UOL e Gazeta: ZERO como Fonte (Lance citado no
+corpo 4x, sem o marcador). Eles só entram quando o Netvasco
+republicar algo deles com a Fonte marcada.
+
+Fonte primária (migration 010, `articles.primary_source` +
+`primary_source_raw`): a chave do veículo ("ge" | "x" | "lance" |
+"uol" | "gazeta") + o texto completo do marcador, para
+rastreabilidade do crédito (art. 46, I, a). O `source_id` interno
+continua `netvasco` (a estatística de ingestão por fonte não se
+mistura com a do veículo). A API exibe a primária no lugar do
+Netvasco (`source` + campo `primary_source`, em detalhe, feed e
+detalhe do cluster) — o front atual já mostra o nome certo sem
+mudança. Para itens X, o jornalista ("X do jornalista Jorge
+Nicola/..." → "Jorge Nicola") vai para `original_author` quando o
+RSS não traz autor. O texto completo (PR #25) coleta a página do
+Netvasco como qualquer artigo visível, com o crédito autor + fonte
+primária + link.
+
+Limites honestos: o marcador é texto livre — um formato novo de
+"Fonte:" pode não casar e ficar de fora (registrado em log, não
+silencioso). Do X, o conteúdo chega de segunda mão: o link "Ler na
+fonte original" aponta para o Netvasco, não para o post. O filtro
+de fonte (source=) do app lista o Netvasco em /sources, mas os
+artigos carregam o slug da primária — filtrar por "netvasco" não os
+traz; é follow-up do front, não desta PR. Itens do Netvasco podem
+duplicar histórias já no feed via ESPN/Jogada10 (mesma pauta, URL
+diferente) — dedup trata URL/título idêntico, cluster agrupa mesmo
+fato; esperado.
+
+Pendente (Marlon, 2026-12-09 ~10:47 -03): "em breve vamos excluir a
+tag de ver na fonte original" — remoção do link "Ler na fonte
+original" (front, futuro, NÃO implementado aqui). Atenção: o link
+faz parte do crédito do art. 46, I, a (menção da publicação de onde
+foi transcrito) — ao remover, manter ao menos a menção textual de
+fonte e autor.

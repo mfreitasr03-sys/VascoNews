@@ -16,6 +16,7 @@ import { getPool, closePool } from './db.js';
 import { Cache } from './cache.js';
 import { loadIntelligenceConfig } from './intelligence/config.js';
 import { runIngest, type IngestStats } from './ingest/run.js';
+import { displayPrimarySource } from './ingest/fonte.js';
 import { fetchFullTextForVisible, type FullTextStats } from './ingest/fulltext.js';
 import { classifyUnscored } from './intelligence/run.js';
 import { classifyUnscoredVideos } from './intelligence/videos.js';
@@ -99,6 +100,28 @@ interface ArticleRow {
   original_author: string | null;
   republication_basis: string | null;
   republicado_integral: boolean;
+  // Fonte primária (migration 010, só Netvasco): chave do veículo
+  // original ("ge" | "x" | "lance" | "uol" | "gazeta") + marcador
+  // "Fonte:" completo. Opcionais: mocks antigos não os trazem.
+  primary_source?: string | null;
+  primary_source_raw?: string | null;
+}
+
+/**
+ * Fonte como o leitor deve vê-la (regra do Marlon, 2026-12-09):
+ * artigos vindos do Netvasco exibem APENAS a fonte primária (o
+ * veículo original — GE, X, Lance!, UOL, Gazeta Esportiva), nunca
+ * "Netvasco". O source_id interno continua netvasco; só a exibição
+ * usa a primária. Nas demais fontes, é a fonte da ingestão.
+ */
+export function displaySourceOf(row: ArticleRow): { slug: string; name: string } {
+  if (row.primary_source) {
+    return {
+      slug: row.primary_source,
+      name: displayPrimarySource(row.primary_source) ?? row.primary_source,
+    };
+  }
+  return { slug: row.source_slug, name: row.source_name };
 }
 
 export function toPublicArticle(row: ArticleRow) {
@@ -109,10 +132,16 @@ export function toPublicArticle(row: ArticleRow) {
     image_url: row.image_url,
     published_at: row.published_at,
     url: row.url,
-    source: { slug: row.source_slug, name: row.source_name },
+    source: displaySourceOf(row),
     category: row.category_slug
       ? { slug: row.category_slug, name: row.category_name }
       : null,
+    // Fonte primária (só Netvasco): o veículo original exibido, para
+    // o front não precisar adivinhar — é o mesmo nome de `source`
+    // quando presente. Artigos de outras fontes não trazem a chave.
+    ...(row.primary_source
+      ? { primary_source: displayPrimarySource(row.primary_source) ?? row.primary_source }
+      : {}),
     // Texto completo SÓ para o artigo republicado integralmente
     // (republicado_integral = true, com base registrada): nos demais
     // a chave nem aparece na resposta — a API nunca vaza um
@@ -133,7 +162,8 @@ const ARTICLE_SELECT = `
   SELECT a.id, a.title, a.excerpt, a.image_url, a.published_at, a.url,
          s.slug AS source_slug, s.name AS source_name,
          c.slug AS category_slug, c.name AS category_name,
-         a.full_text, a.original_author, a.republication_basis, a.republicado_integral
+         a.full_text, a.original_author, a.republication_basis, a.republicado_integral,
+         a.primary_source, a.primary_source_raw
     FROM articles a
     JOIN sources s ON s.id = a.source_id
     LEFT JOIN LATERAL (
@@ -154,6 +184,7 @@ const ARTICLE_SELECT_WITH_SCORE = `
          s.slug AS source_slug, s.name AS source_name,
          c.slug AS category_slug, c.name AS category_name,
          a.full_text, a.original_author, a.republication_basis, a.republicado_integral,
+         a.primary_source, a.primary_source_raw,
          COALESCE(sc.relevance_score, 0) AS relevance_score,
          COALESCE(sc.needs_review, false) AS needs_review
     FROM articles a
@@ -489,10 +520,11 @@ export function summarizeIngest(results: IngestStats[]) {
       // ?? 0: mocks antigos de runIngest (testes) não têm o campo.
       skippedTooOld: acc.skippedTooOld + (r.skippedTooOld ?? 0),
       skippedTakedown: acc.skippedTakedown + (r.skippedTakedown ?? 0),
+      skippedFonte: acc.skippedFonte + (r.skippedFonte ?? 0),
       errors: acc.errors + (r.error ? 1 : 0),
       skipped: acc.skipped + (r.skipped ? 1 : 0),
     }),
-    { fetched: 0, inserted: 0, duplicates: 0, duplicatesUrl: 0, duplicatesTitle: 0, clustered: 0, skippedTooOld: 0, skippedTakedown: 0, errors: 0, skipped: 0 },
+    { fetched: 0, inserted: 0, duplicates: 0, duplicatesUrl: 0, duplicatesTitle: 0, clustered: 0, skippedTooOld: 0, skippedTakedown: 0, skippedFonte: 0, errors: 0, skipped: 0 },
   );
   return { summary, sources: results };
 }
@@ -972,7 +1004,7 @@ async function listFeed(request: FastifyRequest, reply: FastifyReply) {
     const members = membersByCluster.get(row.id) ?? [];
     if (members.length === 0) continue;
     const rep = members.find((m) => m.id === row.rep_article_id) ?? members[0];
-    const sources = [...new Map(members.map((m) => [m.source_slug, { slug: m.source_slug, name: m.source_name }])).values()];
+    const sources = [...new Map(members.map((m) => { const d = displaySourceOf(m); return [d.slug, d]; })).values()];
     clusters.push({
       id: row.id,
       title: row.title,
@@ -989,7 +1021,10 @@ async function listFeed(request: FastifyRequest, reply: FastifyReply) {
         published_at: m.published_at,
         relevance_score: m.relevance_score,
         needs_review: m.needs_review ?? false,
-        source: { slug: m.source_slug, name: m.source_name },
+        source: displaySourceOf(m),
+        ...(m.primary_source
+          ? { primary_source: displayPrimarySource(m.primary_source) ?? m.primary_source }
+          : {}),
       })),
     });
   }
@@ -1026,7 +1061,7 @@ async function getCluster(request: FastifyRequest, reply: FastifyReply) {
     [id],
   );
   const rep = members.find((m) => m.id === row.rep_article_id) ?? members[0];
-  const sources = [...new Map(members.map((m) => [m.source_slug, { slug: m.source_slug, name: m.source_name }])).values()];
+  const sources = [...new Map(members.map((m) => { const d = displaySourceOf(m); return [d.slug, d]; })).values()];
   return {
     id: row.id,
     title: row.title,
@@ -1045,7 +1080,10 @@ async function getCluster(request: FastifyRequest, reply: FastifyReply) {
       published_at: m.published_at,
       relevance_score: m.relevance_score,
       needs_review: m.needs_review ?? false,
-      source: { slug: m.source_slug, name: m.source_name },
+      source: displaySourceOf(m),
+      ...(m.primary_source
+        ? { primary_source: displayPrimarySource(m.primary_source) ?? m.primary_source }
+        : {}),
       category: m.category_slug ? { slug: m.category_slug, name: m.category_name } : null,
     })),
   };
