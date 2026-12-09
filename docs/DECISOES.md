@@ -983,3 +983,110 @@ que ele existe); palpite só muda antes do apito; maioridade (D6) é
 verificada no cadastro (B1). O cálculo dos pontos é B4, não B0.
 Testes em `test/bolao-b0.test.ts` (7 testes: migration 2x, constraints,
 unique de palpite, soma da apuração, cascata).
+
+## Bolão — etapa B1: cadastro (migration 012)
+
+**D1 v3 — identidade via Supabase Auth (GoTrue), não login com
+Facebook.** A D1 original (2026-12-09) previa login com Facebook, mas
+"recuperar senha" precisa enviar e-mail e o backend não tem nenhum
+serviço de e-mail; o Supabase Auth envia confirmação e recuperação
+gratuitamente no plano Free. O front usa o Supabase Auth JS
+diretamente (signUp / signIn / resetPasswordForEmail); o backend
+NUNCA recebe nem armazena senha. O projeto Supabase é o "VascoNews"
+(sa-east-1). Pendência do Marlon: no dashboard Supabase →
+Authentication → URL Configuration → Site URL + Redirect URLs
+incluindo o app, para o link de recuperação de senha funcionar; e
+adicionar `SUPABASE_URL` + `SUPABASE_ANON_KEY` nas env vars do
+Render. A anon key é pública (vai no front também) — mesmo assim,
+nunca vai no repo, no chat ou na PR.
+
+Verificação do token no backend (`src/bolao/auth.ts`): GET
+`${SUPABASE_URL}/auth/v1/user` com `apikey: <anon>` +
+`Authorization: Bearer <token>` — autoritativo tanto para HS256
+quanto ES256, sem gerir segredo JWT. **SEM cache de verificação
+(decisão B1, correção da auditoria da PR #29):** o token é
+verificado no endpoint do Supabase Auth a CADA requisição
+autenticada. Uma versão anterior guardava o resultado por 60 s em
+memória (por hash SHA-256 do token); nesse intervalo um token
+revogado (logout / troca de senha / revogação no dashboard)
+continuava sendo aceito. Trade-off aceito: uma chamada HTTPS extra
+por requisição autenticada (latência de ida e volta ao Supabase)
+em troca de revogação com efeito imediato — nenhuma aceitação de
+token revogado. O verificador é injetável (`setAuthVerifier`)
+para os testes usarem stub sem rede. Sem `SUPABASE_URL` ou
+`SUPABASE_ANON_KEY`, os endpoints autenticados respondem 503 (mesmo
+padrão do `INGEST_TOKEN` ausente); sem token ou token inválido, 401.
+Mapeamento: `public.users.id = auth.users.id` (sub do JWT);
+`POST /bolao/profile` faz o upsert (id=sub, e-mail do JWT). Se o
+e-mail já existir em `users` com OUTRO id, 409 — nunca fazer link
+por e-mail (risco de sequestro de conta). A corrida entre o
+pré-cheque de e-mail e o INSERT (dois POSTs simultâneos com o
+mesmo e-mail) também responde 409: o erro PG 23505 (unique
+violation de `users.email`) é mapeado para 409 no catch, nunca
+500. E o upsert NUNCA sobrescreve o e-mail existente com NULL: se
+o JWT vier sem e-mail, o e-mail já cadastrado é preservado
+(`COALESCE(EXCLUDED.email, users.email)`).
+
+Migration 012 (`db/migrations/012_bolao_cadastro.sql`, idempotente):
+(a) `users` ganha `name`, `phone`, `age_confirmed` (BOOLEAN NOT NULL
+DEFAULT FALSE) e `age_confirmed_at`, com CHECK exigindo nome +
+telefone só quando `age_confirmed` é true — os testes da B0 (users
+só com e-mail) continuam passando — e CHECK limitando o nome a 120
+caracteres; a checagem de existência de cada CHECK filtra pela
+tabela certa (`pg_constraint` + `pg_class`/`conrelid`), para um
+constraint homônimo em outra tabela não fazer a migration pular a
+criação nesta; (b) `bolao_points_history`
+(append-only, um lançamento por palpite apurado —
+`prediction_id` UNIQUE, total = soma, `scored_at`) — a B4 escreverá
+`bolao_scoring` + history na mesma transação; (c) RLS habilitado em
+`users` + 6 tabelas do bolão, com policies para `authenticated`
+(usando `auth.uid()`) e `anon`, e os GRANTs correspondentes.
+
+**RLS é defesa em profundidade, não o isolamento principal.** O
+pool do backend conecta como `postgres`, que bypassa o RLS
+(superusuário/dono da tabela); o isolamento no caminho Fastify é
+garantido pelo filtro `user_id = sub` em cada query. O RLS protege
+o caminho PostgREST (o front nunca escreve nessas tabelas direto;
+só o servidor escreve scoring/history). Regras: `authenticated`
+lê/altera só a própria linha em `users` e só os próprios palpites;
+scoring/history são SÓ leitura para o dono (sem insert/update/delete
+para `authenticated`); catálogo (editions/matches/match_players) é
+leitura para `authenticated` e `anon`. `anon` NÃO tem acesso a
+nenhuma tabela pessoal. Como o banco local não tem os roles nem
+`auth.uid()`, a migration cria os roles `authenticated`/`anon` se
+não existirem, cria o shim `auth.uid()` (lendo
+`request.jwt.claims` → sub) SOMENTE se a função ainda não existir
+(nunca sobrescreve a do Supabase) e dá os GRANTs necessários.
+
+Endpoints (`src/server.ts`, com alias `/api/`):
+`POST /bolao/profile` (auth; cria/atualiza nome, telefone e
+confirmação 18+ — validações 400: nome entre 2 e 120 caracteres,
+telefone formato básico BR, `age_confirmed` deve ser true — D6;
+devolve o perfil do próprio usuário); `GET /bolao/me` (auth; 404 se o perfil
+ainda não foi criado); `GET /bolao/me/history` (auth; join history +
+matches, vazio até a B4 preencher; `limit` 1–100, padrão 20);
+`GET /bolao/ranking` (público; exige `edition_id` UUID válido;
+posição + nome de exibição + pontos, agregando `bolao_scoring` via
+predictions→usuário e matches→edição; desempate total DESC, exatos
+DESC, artilheiros DESC, vencedores DESC, nome ASC; NUNCA
+e-mail/telefone; cache de 60 s como as demais listas públicas).
+Quem ainda não completou o perfil aparece no ranking como
+"Torcedor vascaíno". Só entram no ranking usuários com ao menos um
+palpite apurado. (Detalhe: com total = soma dos componentes, fixar
+total + exatos + artilheiros determina os vencedores — o desempate
+por vencedores nunca muda a ordem sozinho; ele existe por
+fidelidade à ordem D3.)
+
+Testes em `test/bolao-b1.test.ts` (14 testes: migration 2x + RLS,
+profile 400/409, isolamento, RLS nível banco como
+`authenticated`/`anon`, history vazio/preenchido, ranking com
+desempate e sem PII, 401/503, e as 5 correções da auditoria da
+PR #29 — nome com 121 caracteres → 400, upsert sem e-mail no JWT
+preserva o e-mail, corrida 409 via unique violation simulada,
+migration 012 reaplicada 2x com a checagem por tabela e o CHECK de
+120 caracteres, e token revogado rejeitado imediatamente sem cache).
+
+Pendências: B2 (carga de jogos/resultados via API-Football), B3
+(telas + palpites) e B4 (apuração escrevendo scoring + history na
+mesma transação); no dashboard Supabase, Site URL + Redirect URLs
+e as env vars no Render (acima).

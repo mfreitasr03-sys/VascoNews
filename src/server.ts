@@ -41,6 +41,12 @@ import {
   resolveContentRef,
   revokeTakedown,
 } from './ingest/takedowns.js';
+import {
+  SupabaseAuthNotConfigured,
+  supabaseAuthConfigured,
+  verifySupabaseToken,
+  type SupabaseUser,
+} from './bolao/auth.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 
 export const DISCLAIMER =
@@ -1369,6 +1375,308 @@ app.post('/admin/takedowns/:id/revoke', async (request, reply) => {
     return reply.code(500).send({ error: 'falha ao revogar retirada' });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Bolão — etapa B1: cadastro (migration 012).
+//
+// Identidade via Supabase Auth (GoTrue): o backend NUNCA recebe nem
+// armazena senha. O front usa o Supabase Auth JS diretamente
+// (signUp / signIn / resetPasswordForEmail — confirmação e recuperação
+// de senha por e-mail, gratuitas no plano Free); o backend só verifica
+// o Bearer token em GET ${SUPABASE_URL}/auth/v1/user (ver
+// src/bolao/auth.ts) e usa o `sub` como id em public.users.
+//
+//   POST /bolao/profile    (auth) cria/atualiza nome, telefone e
+//                          confirmação 18+ (D6); upsert por id=sub.
+//   GET  /bolao/me         (auth) perfil do próprio usuário.
+//   GET  /bolao/me/history (auth) histórico de pontos (vazio até a
+//                          B4 preencher bolao_points_history).
+//   GET  /bolao/ranking    (público; exige edition_id) posição +
+//                          nome de exibição + pontos, com desempate
+//                          total → exatos → artilheiros → vencedores
+//                          → nome; NUNCA e-mail/telefone.
+//
+// Sem SUPABASE_URL/SUPABASE_ANON_KEY: 503 (mesmo padrão do
+// INGEST_TOKEN ausente). Sem token ou token inválido: 401.
+// Isolamento no caminho Fastify: TODA query filtra user_id = sub — o
+// RLS da migration 012 é defesa em profundidade + proteção do
+// caminho PostgREST (o pool conecta como postgres e bypassa o RLS).
+// ---------------------------------------------------------------------------
+
+interface BolaoProfileRow {
+  id: string;
+  email: string | null;
+  name: string | null;
+  phone: string | null;
+  age_confirmed: boolean;
+  age_confirmed_at: string | null;
+  created_at: string;
+}
+
+function toPublicProfile(row: BolaoProfileRow) {
+  return {
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    phone: row.phone,
+    age_confirmed: row.age_confirmed,
+    age_confirmed_at: row.age_confirmed_at,
+    created_at: row.created_at,
+  };
+}
+
+async function requireBolaoAuth(
+  request: FastifyRequest,
+  reply: FastifyReply,
+): Promise<SupabaseUser | null> {
+  if (!supabaseAuthConfigured()) {
+    void reply.code(503).send({
+      error: 'autenticacao nao configurada (SUPABASE_URL/SUPABASE_ANON_KEY ausentes)',
+    });
+    return null;
+  }
+  const auth = request.headers.authorization;
+  if (!auth?.startsWith('Bearer ')) {
+    void reply.code(401).send({ error: 'token de autenticacao ausente' });
+    return null;
+  }
+  let user: SupabaseUser | null;
+  try {
+    user = await verifySupabaseToken(auth.slice('Bearer '.length).trim());
+  } catch (err) {
+    if (err instanceof SupabaseAuthNotConfigured) {
+      void reply.code(503).send({
+        error: 'autenticacao nao configurada (SUPABASE_URL/SUPABASE_ANON_KEY ausentes)',
+      });
+      return null;
+    }
+    throw err;
+  }
+  if (!user) {
+    void reply.code(401).send({ error: 'token de autenticacao invalido' });
+    return null;
+  }
+  return user;
+}
+
+// Telefone formato básico BR: 10–11 dígitos (DDD + número) ou 12–13
+// com DDI 55 na frente. Não valida DDD nem operadora — só o formato.
+function isValidBrPhone(phone: string): boolean {
+  const digits = phone.replace(/\D/g, '');
+  if (digits.length === 10 || digits.length === 11) return true;
+  if ((digits.length === 12 || digits.length === 13) && digits.startsWith('55')) return true;
+  return false;
+}
+
+async function handleBolaoProfile(request: FastifyRequest, reply: FastifyReply) {
+  const user = await requireBolaoAuth(request, reply);
+  if (!user) return;
+  const body = (request.body ?? {}) as Record<string, unknown>;
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  if (name.length < 2) {
+    return reply.code(400).send({ error: 'nome deve ter ao menos 2 caracteres' });
+  }
+  // Limite de 120 caracteres (correção da auditoria da PR #29): sem
+  // teto, um nome gigante vira DoS de armazenamento e quebra layout.
+  // O CHECK users_name_length_chk na migration 012 é defesa em
+  // profundidade para escrita direta no banco.
+  if (name.length > 120) {
+    return reply.code(400).send({ error: 'nome deve ter no maximo 120 caracteres' });
+  }
+  const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+  if (!isValidBrPhone(phone)) {
+    return reply.code(400).send({ error: 'telefone invalido (formato BR esperado)' });
+  }
+  // D6: só maiores de 18 anos. A confirmação é uma declaração do
+  // usuário no cadastro; sem ela, o perfil não é criado/atualizado.
+  if (body.age_confirmed !== true) {
+    return reply.code(400).send({ error: 'confirmacao de maioridade (18+) obrigatoria' });
+  }
+  try {
+    // 409: o e-mail do JWT já pertence a OUTRO id em users — nunca
+    // fazer link por e-mail (risco de sequestro de conta): o usuário
+    // resolve no Supabase Auth (outro e-mail ou recuperação).
+    if (user.email) {
+      const { rows: clash } = await pool.query<{ id: string }>(
+        'SELECT id FROM users WHERE email = $1 AND id <> $2',
+        [user.email, user.id],
+      );
+      if (clash.length > 0) {
+        return reply.code(409).send({ error: 'email ja cadastrado em outra conta' });
+      }
+    }
+    const { rows } = await pool.query<BolaoProfileRow>(
+      `INSERT INTO users (id, email, name, phone, age_confirmed, age_confirmed_at)
+         VALUES ($1, $2, $3, $4, TRUE, now())
+       ON CONFLICT (id) DO UPDATE SET
+         -- Nunca sobrescrever o e-mail existente com NULL: o JWT
+         -- pode vir sem e-mail (ex.: provedor sem e-mail verificado)
+         -- e o upsert apagaria o e-mail já cadastrado. COALESCE
+         -- preserva o e-mail existente quando o JWT não traz um.
+         email = COALESCE(EXCLUDED.email, users.email),
+         name = EXCLUDED.name,
+         phone = EXCLUDED.phone,
+         age_confirmed = TRUE,
+         age_confirmed_at = now()
+       RETURNING id, email, name, phone, age_confirmed, age_confirmed_at, created_at`,
+      [user.id, user.email, name, phone],
+    );
+    return { profile: toPublicProfile(rows[0]) };
+  } catch (err) {
+    // Corrida (correção da auditoria da PR #29): o pré-cheque de
+    // e-mail acima NÃO é atômico com o INSERT — dois POSTs
+    // simultâneos com o mesmo e-mail passam no SELECT e um deles
+    // bate no UNIQUE de users.email (PG 23505). A corrida responde
+    // 409 (mesma mensagem do pré-cheque), nunca 500.
+    const pgCode = (err as { code?: unknown } | null | undefined)?.code;
+    if (pgCode === '23505') {
+      return reply.code(409).send({ error: 'email ja cadastrado em outra conta' });
+    }
+    request.log.error({ err, msg: 'bolao_profile_error' });
+    return reply.code(500).send({ error: 'falha ao salvar perfil' });
+  }
+}
+
+app.post('/bolao/profile', handleBolaoProfile);
+app.post('/api/bolao/profile', handleBolaoProfile);
+
+async function handleBolaoMe(request: FastifyRequest, reply: FastifyReply) {
+  const user = await requireBolaoAuth(request, reply);
+  if (!user) return;
+  const { rows } = await pool.query<BolaoProfileRow>(
+    'SELECT id, email, name, phone, age_confirmed, age_confirmed_at, created_at FROM users WHERE id = $1',
+    [user.id],
+  );
+  if (!rows[0]) return reply.code(404).send({ error: 'perfil nao encontrado' });
+  return { profile: toPublicProfile(rows[0]) };
+}
+
+app.get('/bolao/me', handleBolaoMe);
+app.get('/api/bolao/me', handleBolaoMe);
+
+interface BolaoHistoryRow {
+  id: string;
+  points_total: number;
+  points_score: number;
+  points_winner: number;
+  points_scorer: number;
+  scored_at: string;
+  match_id: string;
+  edition_id: string;
+  home_team: string;
+  away_team: string;
+  home_score: number | null;
+  away_score: number | null;
+  kickoff_at: string;
+}
+
+async function handleBolaoHistory(request: FastifyRequest, reply: FastifyReply) {
+  const user = await requireBolaoAuth(request, reply);
+  if (!user) return;
+  const query = request.query as Record<string, string | undefined>;
+  const limit = Math.min(Math.max(Number.parseInt(query.limit ?? '20', 10) || 20, 1), 100);
+  const { rows } = await pool.query<BolaoHistoryRow>(
+    `SELECT h.id, h.points_total, h.points_score, h.points_winner, h.points_scorer,
+            h.scored_at, h.match_id,
+            m.edition_id, m.home_team, m.away_team, m.home_score, m.away_score, m.kickoff_at
+       FROM bolao_points_history h
+       JOIN bolao_matches m ON m.id = h.match_id
+      WHERE h.user_id = $1
+      ORDER BY h.scored_at DESC, h.id DESC
+      LIMIT $2`,
+    [user.id, limit],
+  );
+  return {
+    history: rows.map((r) => ({
+      id: r.id,
+      points_total: r.points_total,
+      points_score: r.points_score,
+      points_winner: r.points_winner,
+      points_scorer: r.points_scorer,
+      scored_at: r.scored_at,
+      match: {
+        id: r.match_id,
+        edition_id: r.edition_id,
+        home_team: r.home_team,
+        away_team: r.away_team,
+        home_score: r.home_score,
+        away_score: r.away_score,
+        kickoff_at: r.kickoff_at,
+      },
+    })),
+  };
+}
+
+app.get('/bolao/me/history', handleBolaoHistory);
+app.get('/api/bolao/me/history', handleBolaoHistory);
+
+// Ranking público por edição: agrega bolao_scoring via
+// predictions → usuário e matches → edição. Só entram usuários com
+// ao menos um palpite apurado (sem scoring, sem linha). Desempate
+// (D3): total DESC, exatos DESC, artilheiros DESC, vencedores DESC,
+// nome ASC. O nome de exibição é o nome do cadastro; quem ainda não
+// completou o perfil aparece como "Torcedor vascaíno". NUNCA e-mail
+// ou telefone na resposta. Cache de 60 s, como as demais listas
+// públicas (o ranking só muda quando a B4 apura).
+async function handleBolaoRanking(request: FastifyRequest, reply: FastifyReply) {
+  const query = request.query as Record<string, string | undefined>;
+  const editionId = query.edition_id;
+  if (!editionId || !UUID_RE.test(editionId)) {
+    return reply.code(400).send({ error: 'edition_id obrigatorio (UUID valido)' });
+  }
+  const limit = Math.min(Math.max(Number.parseInt(query.limit ?? '20', 10) || 20, 1), 100);
+  const cacheKey = `bolao:ranking:${editionId}:${limit}`;
+  const cached = await cache.get(cacheKey);
+  if (cached) {
+    reply.header('X-Cache', 'HIT');
+    return JSON.parse(cached) as unknown;
+  }
+  const { rows } = await pool.query<{
+    user_id: string;
+    display_name: string;
+    points_total: number;
+    points_score: number;
+    points_winner: number;
+    points_scorer: number;
+    scored_predictions: number;
+  }>(
+    `SELECT u.id AS user_id,
+            COALESCE(NULLIF(TRIM(u.name), ''), 'Torcedor vascaíno') AS display_name,
+            COALESCE(SUM(s.points_total), 0)::int AS points_total,
+            COALESCE(SUM(s.points_score), 0)::int AS points_score,
+            COALESCE(SUM(s.points_winner), 0)::int AS points_winner,
+            COALESCE(SUM(s.points_scorer), 0)::int AS points_scorer,
+            COUNT(s.id)::int AS scored_predictions
+       FROM bolao_scoring s
+       JOIN bolao_predictions p ON p.id = s.prediction_id
+       JOIN bolao_matches m ON m.id = p.match_id
+       JOIN users u ON u.id = p.user_id
+      WHERE m.edition_id = $1
+      GROUP BY u.id, u.name
+      ORDER BY points_total DESC, points_score DESC, points_scorer DESC,
+               points_winner DESC, display_name ASC, u.id ASC
+      LIMIT $2`,
+    [editionId, limit],
+  );
+  const body = {
+    edition_id: editionId,
+    ranking: rows.map((r, i) => ({
+      position: i + 1,
+      display_name: r.display_name,
+      points_total: r.points_total,
+      points_score: r.points_score,
+      points_winner: r.points_winner,
+      points_scorer: r.points_scorer,
+      scored_predictions: r.scored_predictions,
+    })),
+  };
+  await cache.set(cacheKey, JSON.stringify(body), CACHE_TTL_SECONDS);
+  reply.header('X-Cache', 'MISS');
+  return body;
+}
+
+app.get('/bolao/ranking', handleBolaoRanking);
+app.get('/api/bolao/ranking', handleBolaoRanking);
 
 /**
  * Sobe o servidor (PR E): escuta a porta PRIMEIRO e só depois dispara

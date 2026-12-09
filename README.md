@@ -354,10 +354,14 @@ curl localhost:3000/videos/<video_id-do-youtube>
 | POST | `/admin/takedowns` | Registra uma retirada (token `INGEST_TOKEN`). Corpo: `content_kind` (`article`/`video`), `url` ou `content_ref`, `requested_by`, `reason?` |
 | GET | `/admin/takedowns` | Lista as retiradas (auditoria; token `INGEST_TOKEN`) |
 | POST | `/admin/takedowns/:id/revoke` | Revoga uma retirada — nova autorização/fundamento (token `INGEST_TOKEN`) |
+| POST | `/bolao/profile` | Cria/atualiza o perfil do Bolão (auth Supabase; corpo: `name`, `phone`, `age_confirmed: true`) |
+| GET | `/bolao/me` | Perfil do próprio usuário (auth Supabase) |
+| GET | `/bolao/me/history` | Histórico de pontos do usuário (auth Supabase; `limit`) |
+| GET | `/bolao/ranking` | Ranking público por edição (`edition_id` obrigatório; `limit`). Sem e-mail/telefone |
 
 As rotas `/api/articles`, `/api/articles/:id`, `/api/sources`,
 `/api/categories`, `/api/feed` e `/api/clusters/:id` são aliases das mesmas
-rotas. Todas as respostas trazem o header `X-Vasco-News-Disclaimer` e só
+rotas. As rotas do Bolão também têm aliases `/api/bolao/*`. Todas as respostas trazem o header `X-Vasco-News-Disclaimer` e só
 incluem título, trecho curto, miniatura, fonte, data e link original —
 exceto o artigo republicado integralmente, que inclui o texto completo
 com origem, autor e base (ver Política Editorial).
