@@ -26,7 +26,6 @@ import { contentHash } from '../src/intelligence/relevance.js';
 import { loadIntelligenceConfig } from '../src/intelligence/config.js';
 import { storeArticle } from '../src/ingest/run.js';
 import { storeVideo, type NormalizedVideo } from '../src/ingest/youtube-rss.js';
-import { registerTakedown } from '../src/ingest/takedowns.js';
 import { urlHash } from '../src/ingest/dedup.js';
 import type { NormalizedArticle } from '../src/ingest/rss.js';
 
@@ -327,11 +326,19 @@ describe.skipIf(!dbAvailable)('retirada imediata (Postgres real + HTTP)', () => 
   });
 
   it('cluster só com conteúdo retirado some do feed', async () => {
-    const { record } = await registerTakedown(pool, {
-      content_kind: 'article', content_ref: urlHash(urlB1),
-      requested_by: 'teste-takedowns-veiculo', reason: 'pedido do veiculo (teste)',
+    // Registra pelo endpoint de admin (caminho real de produção), não
+    // direto no banco: o endpoint invalida o cache do feed. O registro
+    // direto via registerTakedown() não invalida — e o /feed cacheado
+    // (P0-B1, TTL 60s) seguiria exibindo o cluster até expirar.
+    const res = await app.inject({
+      method: 'POST', url: '/admin/takedowns', headers: authHeaders(),
+      payload: {
+        content_kind: 'article', url: urlB1, source_slug: 'teste',
+        requested_by: 'teste-takedowns-veiculo', reason: 'pedido do veiculo (teste)',
+      },
     });
-    takedownB1Id = record.id;
+    expect(res.statusCode).toBe(201);
+    takedownB1Id = (res.json() as Record<string, any>).takedown.id;
     expect(await findClusterInFeed(clusterB)).toBeUndefined();
     const detail = await app.inject({ method: 'GET', url: `/clusters/${clusterB}` });
     expect(detail.statusCode).toBe(404);

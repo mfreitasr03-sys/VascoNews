@@ -3,6 +3,7 @@ import { ALERT_TOPICS, categoryLabel, type AlertTopic } from '../types';
 import { loadAlerts, saveAlerts, type AlertPrefs } from '../lib/storage';
 import type { Theme } from '../lib/storage';
 import { Disclaimer } from '../components/Disclaimer';
+import { FaqPage } from './FaqPage';
 
 // Configurações: tema + alertas por tema.
 // Alertas: só interface + persistência local nesta etapa. O envio (push)
@@ -15,12 +16,17 @@ export function SettingsPage({
   onThemeChange: (t: Theme) => void;
 }) {
   const [alerts, setAlerts] = useState<AlertPrefs>(() => loadAlerts());
+  const [showFaq, setShowFaq] = useState(false);
 
   const toggle = (topic: AlertTopic) => {
     const next = { ...alerts, [topic]: !alerts[topic] };
     setAlerts(next);
     saveAlerts(next);
   };
+
+  if (showFaq) {
+    return <FaqPage onBack={() => setShowFaq(false)} />;
+  }
 
   return (
     <div>
@@ -83,6 +89,9 @@ export function SettingsPage({
           título, trecho curto e link para a fonte original; nunca o texto
           completo. Versão 0.1.0 (Etapa 3).
         </p>
+        <button type="button" className="btn" onClick={() => setShowFaq(true)}>
+          Perguntas frequentes
+        </button>
       </section>
     </div>
   );

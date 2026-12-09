@@ -45,6 +45,15 @@ const pool = getPool(config.databaseUrl);
 const cache = new Cache(config.redisUrl);
 const intelConfig = loadIntelligenceConfig();
 
+// Cache de leitura (P0-B1/B5): TTL de 60 s, sem invalidação adicional
+// nesta PR — o MESMO padrão já usado em /articles e /videos. Limitação
+// de frescor documentada: um artigo/cluster novo pode levar até 60 s
+// para aparecer no /feed, /sources e /categories; a invalidação por
+// evento (ex.: ao fim de uma rodada de ingestão) fica para uma PR
+// futura. Não há dado privado aqui: as três rotas são públicas e só de
+// leitura, então a mesma chave serve para todos os usuários.
+export const CACHE_TTL_SECONDS = 60;
+
 const app = Fastify({ logger: true });
 
 app.addHook('onSend', async (_request, reply, payload) => {
@@ -467,19 +476,24 @@ export function summarizeIngest(results: IngestStats[]) {
 app.post('/ingest', handleIngest);
 app.post('/api/ingest', handleIngest);
 
-app.get('/api/sources', async () => {
+async function listSources(_request: FastifyRequest, reply: FastifyReply) {
+  const cacheKey = 'sources';
+  const cached = await cache.get(cacheKey);
+  if (cached) {
+    reply.header('X-Cache', 'HIT');
+    return JSON.parse(cached) as unknown;
+  }
   const { rows } = await pool.query(
     'SELECT slug, name, type, site_url, active FROM sources ORDER BY name',
   );
-  return { sources: rows };
-});
+  const body = { sources: rows };
+  await cache.set(cacheKey, JSON.stringify(body), CACHE_TTL_SECONDS);
+  reply.header('X-Cache', 'MISS');
+  return body;
+}
 
-app.get('/sources', async () => {
-  const { rows } = await pool.query(
-    'SELECT slug, name, type, site_url, active FROM sources ORDER BY name',
-  );
-  return { sources: rows };
-});
+app.get('/api/sources', listSources);
+app.get('/sources', listSources);
 
 // Status da ingestão: última coleta por fonte, com sucesso/falha e last_error.
 // É o painel de monitoramento de fontes quebradas da Etapa 1.
@@ -492,7 +506,12 @@ app.get('/sources', async () => {
 // status 'idle'|'running'|'done'|'skipped'|'error' + fases de
 // classificação e clusters). Estado em memória, como current_run/last_run.
 app.get('/ingestion/status', async () => {
-  const { rows } = await pool.query(
+  // P0-B4 + política editorial: as cinco consultas são independentes
+  // e rodam em paralelo (Promise.all). Cada uma é best-effort por
+  // desenho: a falha de uma não derruba as demais — needs_review,
+  // videos e takedowns viram null, como antes; só a consulta de
+  // sources (o núcleo do endpoint) ainda propaga o erro, como antes.
+  const sourcesPromise = pool.query(
     `SELECT slug, name, type, active, fetch_interval_minutes,
             last_fetched_at, last_error,
             CASE WHEN last_error IS NULL AND last_fetched_at IS NOT NULL THEN 'ok'
@@ -500,46 +519,61 @@ app.get('/ingestion/status', async () => {
                  ELSE 'error' END AS status
        FROM sources ORDER BY name`,
   );
-  const ok = rows.filter((r) => r.status === 'ok').length;
-  const errors = rows.filter((r) => r.status === 'error').length;
-  let needsReview: number | null = null;
-  try {
-    const review = await pool.query<{ count: string }>(
-      'SELECT COUNT(*) AS count FROM article_scores WHERE needs_review',
-    );
-    needsReview = Number(review.rows[0]?.count ?? 0);
-  } catch {
-    needsReview = null;
-  }
+  const needsReviewPromise = (async (): Promise<number | null> => {
+    try {
+      const review = await pool.query<{ count: string }>(
+        'SELECT COUNT(*) AS count FROM article_scores WHERE needs_review',
+      );
+      return Number(review.rows[0]?.count ?? 0);
+    } catch {
+      return null;
+    }
+  })();
   // Etapa 3.7 — contagem de vídeos: total no banco, visíveis no
   // /videos (score >= corte) e canais configurados. Best-effort, como
   // needs_review: se a migration 006 ainda não rodou, vem null.
-  let videos: { total: number; visible: number; channels: number } | null = null;
-  try {
-    const total = await pool.query<{ count: string }>('SELECT COUNT(*) AS count FROM videos');
-    const visible = await pool.query<{ count: string }>(
-      `SELECT COUNT(*) AS count FROM videos v
-        JOIN video_scores vs ON vs.video_id = v.id
-       WHERE vs.relevance_score >= $1`,
-      [intelConfig.relevance.feed_cutoff],
-    );
-    videos = {
-      total: Number(total.rows[0]?.count ?? 0),
-      visible: Number(visible.rows[0]?.count ?? 0),
-      channels: loadYoutubeChannels().length,
-    };
-  } catch {
-    videos = null;
-  }
+  const videosPromise = (async (): Promise<{
+    total: number;
+    visible: number;
+    channels: number;
+  } | null> => {
+    try {
+      const [total, visible] = await Promise.all([
+        pool.query<{ count: string }>('SELECT COUNT(*) AS count FROM videos'),
+        pool.query<{ count: string }>(
+          `SELECT COUNT(*) AS count FROM videos v
+            JOIN video_scores vs ON vs.video_id = v.id
+           WHERE vs.relevance_score >= $1`,
+          [intelConfig.relevance.feed_cutoff],
+        ),
+      ]);
+      return {
+        total: Number(total.rows[0]?.count ?? 0),
+        visible: Number(visible.rows[0]?.count ?? 0),
+        channels: loadYoutubeChannels().length,
+      };
+    } catch {
+      return null;
+    }
+  })();
   // Política editorial — retiradas ativas (migration 007).
   // Best-effort, como needs_review: se a migration ainda não rodou,
   // vem null em vez de quebrar o endpoint.
-  let takedowns: { active: number } | null = null;
-  try {
-    takedowns = { active: await countActiveTakedowns(pool) };
-  } catch {
-    takedowns = null;
-  }
+  const takedownsPromise = (async (): Promise<{ active: number } | null> => {
+    try {
+      return { active: await countActiveTakedowns(pool) };
+    } catch {
+      return null;
+    }
+  })();
+  const [{ rows }, needsReview, videos, takedowns] = await Promise.all([
+    sourcesPromise,
+    needsReviewPromise,
+    videosPromise,
+    takedownsPromise,
+  ]);
+  const ok = rows.filter((r) => r.status === 'ok').length;
+  const errors = rows.filter((r) => r.status === 'error').length;
   return {
     sources: rows,
     summary: { total: rows.length, ok, errors },
@@ -554,17 +588,25 @@ app.get('/ingestion/status', async () => {
   };
 });
 
-app.get('/api/categories', async () => {
+async function listCategories(_request: FastifyRequest, reply: FastifyReply) {
+  const cacheKey = 'categories';
+  const cached = await cache.get(cacheKey);
+  if (cached) {
+    reply.header('X-Cache', 'HIT');
+    return JSON.parse(cached) as unknown;
+  }
   const { rows } = await pool.query('SELECT slug, name FROM categories ORDER BY name');
-  return { categories: rows };
-});
+  const body = { categories: rows };
+  await cache.set(cacheKey, JSON.stringify(body), CACHE_TTL_SECONDS);
+  reply.header('X-Cache', 'MISS');
+  return body;
+}
+
+app.get('/api/categories', listCategories);
 
 // Etapa 3: alias sem /api — as demais rotas têm os dois formatos e o
 // README documenta GET /categories; o app usa /categories.
-app.get('/categories', async () => {
-  const { rows } = await pool.query('SELECT slug, name FROM categories ORDER BY name');
-  return { categories: rows };
-});
+app.get('/categories', listCategories);
 
 async function listArticles(request: FastifyRequest, reply: FastifyReply) {
   const query = request.query as Record<string, string | undefined>;
@@ -813,6 +855,19 @@ async function listFeed(request: FastifyRequest, reply: FastifyReply) {
   }
   const cutoff = intelConfig.relevance.feed_cutoff;
 
+  // P0-B1: cache do feed no mesmo padrão de /articles e /videos
+  // (TTL 60 s, sem invalidação adicional — ver CACHE_TTL_SECONDS).
+  // A chave inclui todos os parâmetros que mudam a resposta: a
+  // categoria filtra o representante, o limit muda o tamanho da
+  // página e o cursor muda a página. O corte de relevância é fixo
+  // por configuração e não entra na chave.
+  const cacheKey = `feed:${category ?? ''}:${limit}:${query.cursor ?? ''}`;
+  const cached = await cache.get(cacheKey);
+  if (cached) {
+    reply.header('X-Cache', 'HIT');
+    return JSON.parse(cached) as unknown;
+  }
+
   const where: string[] = ['agg.max_relevance >= $1'];
   const params: unknown[] = [cutoff];
   if (category) {
@@ -872,13 +927,16 @@ async function listFeed(request: FastifyRequest, reply: FastifyReply) {
     });
   }
   const last = page[page.length - 1];
-  return {
+  const body = {
     clusters,
     next_cursor:
       hasMore && last
         ? encodeFeedCursor(last.latest_published_at, last.max_relevance, last.id)
         : null,
   };
+  await cache.set(cacheKey, JSON.stringify(body), CACHE_TTL_SECONDS);
+  reply.header('X-Cache', 'MISS');
+  return body;
 }
 
 app.get('/feed', listFeed);
@@ -1128,6 +1186,9 @@ function requireAdminToken(request: FastifyRequest, reply: FastifyReply): boolea
 async function invalidatePublicCaches(): Promise<void> {
   // A retirada tem que refletir na hora: sem isso, as listas
   // continuariam servindo o conteúdo do cache por até 60s.
+  // O /feed tem cache próprio (P0-B1, chave 'feed:...') e precisa
+  // entrar aqui, senão o card retirado seguiria no feed até o TTL.
+  await cache.deletePrefix('feed:');
   await cache.deletePrefix('articles:');
   await cache.deletePrefix('videos:');
 }
