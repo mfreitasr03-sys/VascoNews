@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   getActiveSponsor,
+  getActiveSponsorAt,
   isSponsorActive,
   SPONSORS,
   type Sponsor,
@@ -46,5 +47,21 @@ describe('patrocinadores', () => {
         new Date('2026-12-08T00:00:00Z'),
       ),
     ).toBeNull();
+  });
+
+  it('o segundo espaço usa o segundo anunciante ativo (3.6e)', () => {
+    const now = new Date('2026-12-08T12:00:00Z');
+    const list: Sponsor[] = [
+      { ...base, id: 'a' },
+      { ...base, id: 'b' },
+    ];
+    expect(getActiveSponsorAt(0, list, now)?.id).toBe('a');
+    expect(getActiveSponsorAt(1, list, now)?.id).toBe('b');
+    expect(getActiveSponsorAt(2, list, now)).toBeNull();
+  });
+
+  it('sem segundo anunciante, o segundo espaço fica vazio (3.6e)', () => {
+    expect(getActiveSponsorAt(1, SPONSORS, new Date())).toBeNull();
+    expect(getActiveSponsorAt(1, [], new Date())).toBeNull();
   });
 });
