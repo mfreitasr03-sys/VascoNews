@@ -35,9 +35,8 @@ export function App() {
   );
   const [selected, setSelected] = useState<ClusterCard | null>(null);
   const [online, setOnline] = useState(() => navigator.onLine);
-  // Home sem cards (3.6e): a aba Feed mostra a home (publicidade) e o
-  // feed completo só abre pelo botão "Ver feed completo" da home.
-  const [showFullFeed, setShowFullFeed] = useState(false);
+  // Home sem cards (3.6e): a aba Feed mostra a publicidade (HomeView) e,
+  // logo abaixo, a lista completa de notícias — numa única rolagem.
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -97,15 +96,14 @@ export function App() {
         ) : (
           <>
             {tab === 'feed' ? (
-              showFullFeed ? (
+              <>
+                <HomeView />
                 <FeedPage
                   favoriteIds={favoriteIds}
                   onToggleFavorite={handleToggleFavorite}
                   onOpen={openCluster}
                 />
-              ) : (
-                <HomeView onOpenFeed={() => setShowFullFeed(true)} />
-              )
+              </>
             ) : (
               <h1 className="page-title">{TAB_TITLES[tab]}</h1>
             )}
@@ -132,7 +130,6 @@ export function App() {
             aria-current={tab === t.id && !selected ? 'page' : undefined}
             onClick={() => {
               setSelected(null);
-              setShowFullFeed(false);
               setTab(t.id);
             }}
           >
