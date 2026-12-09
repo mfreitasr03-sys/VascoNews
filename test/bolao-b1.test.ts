@@ -24,6 +24,17 @@
 //       expõe e-mail/telefone;
 //   (i) 401 sem token / com token inválido; 503 sem SUPABASE_URL
 //       configurado (o ranking é público e não é afetado).
+//   Correções da auditoria da PR #29 (testes j–n):
+//   (j) nome com 121 caracteres → 400; com 120 → 200;
+//   (k) upsert sem e-mail no JWT preserva o e-mail existente;
+//   (l) corrida 409: unique violation (23505) no INSERT responde
+//       409 e não 500 (simulada com trigger que levanta 23505);
+//   (m) migration 012 reaplicada 2x com a checagem por tabela
+//       (pg_constraint + pg_class/conrelid) e o CHECK de 120
+//       caracteres no banco;
+//   (n) token revogado rejeitado imediatamente: o stub passa a
+//       devolver null na 2ª chamada e a 2ª requisição é 401 —
+//       sem cache de verificação não há janela de aceitação.
 //
 // Auth stubada: o verificador real (GET ${SUPABASE_URL}/auth/v1/user)
 // é substituído por setAuthVerifier — nenhum teste aqui faz rede.
@@ -89,8 +100,11 @@ const USER_D = randomUUID(); // Ana
 const USER_F = randomUUID(); // Celia
 const USER_G = randomUUID(); // Guto (perfil criado do zero no teste b)
 const USER_H = randomUUID(); // e-mail colidido no teste (d)
+const USER_J = randomUUID(); // upsert sem e-mail no JWT (k)
+const USER_K = randomUUID(); // corrida 409 simulada (l)
+const USER_R = randomUUID(); // token revogado (n)
 
-const TOKENS: Record<string, { id: string; email: string }> = {
+const TOKENS: Record<string, { id: string; email: string | null }> = {
   'token-usuario-a': { id: USER_A, email: 'usuario-a@exemplo.local' },
   'token-usuario-b': { id: USER_B, email: 'usuario-b@exemplo.local' },
   'token-usuario-c': { id: USER_C, email: 'usuario-c@exemplo.local' },
@@ -98,7 +112,16 @@ const TOKENS: Record<string, { id: string; email: string }> = {
   'token-usuario-f': { id: USER_F, email: 'usuario-f@exemplo.local' },
   'token-usuario-g': { id: USER_G, email: 'usuario-g@exemplo.local' },
   'token-usuario-colisao': { id: USER_H, email: 'colisao@exemplo.local' },
+  'token-usuario-j': { id: USER_J, email: 'usuario-j@exemplo.local' },
+  'token-corrida': { id: USER_K, email: 'corrida-409@exemplo.local' },
+  'token-revogavel': { id: USER_R, email: 'revogavel@exemplo.local' },
 };
+
+// Stub nomeado (restaurável): o teste (n) o substitui
+// temporariamente por um verificador que revoga o token.
+async function tokenStub(token: string) {
+  return TOKENS[token] ?? null;
+}
 
 const EDITION_NAME = 'BOLAO-B1-TESTE Carioca';
 const EDITION_SEASON = '2099';
@@ -163,7 +186,7 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
     await applyMigrations(pool);
     // Auth stubada: token → usuário, sem rede.
-    setAuthVerifier(async (token) => TOKENS[token] ?? null);
+    setAuthVerifier(tokenStub);
 
     const { default: serverApp } = await import('../src/server.js');
     app = serverApp;
@@ -211,7 +234,7 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
       await pool.query('DELETE FROM bolao_editions WHERE id = $1', [edition2Id]);
     }
     await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [
-      [USER_A, USER_B, USER_C, USER_D, USER_F, USER_G, USER_H],
+      [USER_A, USER_B, USER_C, USER_D, USER_F, USER_G, USER_H, USER_J, USER_K, USER_R],
     ]);
     setAuthVerifier(null);
     await pool.end();
@@ -554,5 +577,130 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
       method: 'GET', url: `/bolao/ranking?edition_id=${editionId}`,
     });
     expect(ranking.statusCode).toBe(200);
+  });
+
+  it('(j) nome com 121 caracteres → 400; com 120 → 200 (limite da PR #29)', async () => {
+    const tooLong = await app.inject({
+      method: 'POST', url: '/bolao/profile', headers: authHeaders('token-usuario-g'),
+      payload: profilePayload('Z'.repeat(121), '(21) 99999-0001'),
+    });
+    expect(tooLong.statusCode).toBe(400);
+    const atLimit = await app.inject({
+      method: 'POST', url: '/bolao/profile', headers: authHeaders('token-usuario-g'),
+      payload: profilePayload('Z'.repeat(120), '(21) 99999-0001'),
+    });
+    expect(atLimit.statusCode).toBe(200);
+    expect((atLimit.json() as Record<string, any>).profile.name).toBe('Z'.repeat(120));
+  });
+
+  it('(k) upsert sem e-mail no JWT preserva o e-mail existente', async () => {
+    const created = await createProfile('token-usuario-j', 'Jota', '(21) 99999-0015');
+    expect(created.profile.email).toBe('usuario-j@exemplo.local');
+    // O JWT passa a vir sem e-mail (provedor sem e-mail verificado):
+    // o upsert NÃO pode apagar o e-mail já cadastrado.
+    const saved = TOKENS['token-usuario-j'];
+    try {
+      TOKENS['token-usuario-j'] = { id: USER_J, email: null };
+      const updated = await createProfile('token-usuario-j', 'Jota Atualizado', '(21) 99999-0016');
+      expect(updated.profile.email).toBe('usuario-j@exemplo.local');
+      expect(updated.profile.name).toBe('Jota Atualizado');
+      const me = await app.inject({
+        method: 'GET', url: '/bolao/me', headers: authHeaders('token-usuario-j'),
+      });
+      expect((me.json() as Record<string, any>).profile.email).toBe('usuario-j@exemplo.local');
+    } finally {
+      TOKENS['token-usuario-j'] = saved;
+    }
+  });
+
+  it('(l) corrida 409: unique violation no INSERT responde 409, não 500', async () => {
+    // Simulação determinística da corrida: o pré-cheque de e-mail
+    // não encontra colisão (nenhuma linha com esse e-mail), mas o
+    // INSERT levanta 23505 — como aconteceria se outro POST
+    // inserisse o mesmo e-mail entre o SELECT e o INSERT. O trigger
+    // só dispara para o e-mail marcador deste teste.
+    await pool.query(`
+      CREATE OR REPLACE FUNCTION bolao_b1_test_race_23505() RETURNS trigger
+      LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.email = 'corrida-409@exemplo.local' THEN
+          RAISE EXCEPTION 'duplicate key value violates unique constraint "users_email_key"'
+            USING ERRCODE = '23505';
+        END IF;
+        RETURN NEW;
+      END;
+      $$`);
+    await pool.query(`
+      CREATE TRIGGER bolao_b1_test_race_23505_trg
+        BEFORE INSERT ON users FOR EACH ROW
+        EXECUTE FUNCTION bolao_b1_test_race_23505()`);
+    try {
+      const res = await app.inject({
+        method: 'POST', url: '/bolao/profile', headers: authHeaders('token-corrida'),
+        payload: profilePayload('Corredor', '(21) 99999-0017'),
+      });
+      expect(res.statusCode).toBe(409);
+      expect((res.json() as Record<string, any>).error).toBe('email ja cadastrado em outra conta');
+      // Nenhum usuário com id=sub foi criado pelo 409.
+      const mine = await pool.query('SELECT id FROM users WHERE id = $1', [USER_K]);
+      expect(mine.rows.length).toBe(0);
+    } finally {
+      await pool.query('DROP TRIGGER IF EXISTS bolao_b1_test_race_23505_trg ON users');
+      await pool.query('DROP FUNCTION IF EXISTS bolao_b1_test_race_23505()');
+    }
+  });
+
+  it('(m) migration 012 reaplicada 2x: CHECKs na tabela certa + limite de 120 no banco', async () => {
+    const sql = readFileSync(
+      path.resolve(process.cwd(), 'db', 'migrations', '012_bolao_cadastro.sql'),
+      'utf8',
+    );
+    await pool.query(sql);
+    await pool.query(sql);
+    // Os CHECKs existem e estão ligados à tabela users (conrelid),
+    // não a outra tabela qualquer com constraint homônima.
+    const checks = await pool.query<{ conname: string; relname: string }>(
+      `SELECT c.conname, t.relname FROM pg_constraint c
+         JOIN pg_class t ON t.oid = c.conrelid
+        WHERE c.conname IN ('users_age_confirmed_chk', 'users_name_length_chk')`,
+    );
+    expect(checks.rows.map((r) => [r.conname, r.relname]).sort()).toEqual([
+      ['users_age_confirmed_chk', 'users'],
+      ['users_name_length_chk', 'users'],
+    ]);
+    // O CHECK de 120 caracteres barra escrita direta no banco.
+    await expect(
+      pool.query('INSERT INTO users (id, email, name) VALUES ($1, $2, $3)', [
+        randomUUID(), 'nome-longo@exemplo.local', 'Z'.repeat(121),
+      ]),
+    ).rejects.toThrow(/users_name_length_chk|check constraint/i);
+  });
+
+  it('(n) token revogado é rejeitado imediatamente (sem cache de verificação)', async () => {
+    // O stub aceita o token na 1ª chamada e o revoga na 2ª. Com o
+    // cache de 60 s (versão anterior), a 2ª requisição seria 200;
+    // sem cache, a verificação roda de novo e a 2ª é 401.
+    let calls = 0;
+    try {
+      setAuthVerifier(async (token) => {
+        if (token !== 'token-revogavel') return TOKENS[token] ?? null;
+        calls += 1;
+        return calls === 1 ? { id: USER_R, email: 'revogavel@exemplo.local' } : null;
+      });
+      const first = await app.inject({
+        method: 'POST', url: '/bolao/profile', headers: authHeaders('token-revogavel'),
+        payload: profilePayload('Revogavel', '(21) 99999-0018'),
+      });
+      expect(first.statusCode).toBe(200);
+      expect(calls).toBe(1);
+      const second = await app.inject({
+        method: 'POST', url: '/bolao/profile', headers: authHeaders('token-revogavel'),
+        payload: profilePayload('Revogavel', '(21) 99999-0018'),
+      });
+      expect(second.statusCode).toBe(401);
+      expect(calls).toBe(2);
+    } finally {
+      setAuthVerifier(tokenStub);
+    }
   });
 });

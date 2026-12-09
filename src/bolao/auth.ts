@@ -15,11 +15,16 @@
 // — mesmo assim, NUNCA a coloque no repo, no chat ou na PR: ela vai só
 // por variável de ambiente.
 //
-// O verificador é injetável (setAuthVerifier) para os testes usarem
-// stub sem rede. O cache em memória (60 s, por hash SHA-256 do token)
-// só vale para o verificador padrão; o stub não passa por ele.
-
-import { createHash } from 'node:crypto';
+// SEM CACHE DE VERIFICAÇÃO (decisão B1, correção da auditoria da
+// PR #29): o token é verificado no endpoint do Supabase Auth a CADA
+// requisição autenticada. Uma versão anterior guardava o resultado
+// por 60 s em memória (por hash SHA-256 do token); nesse intervalo
+// um token revogado (logout / troca de senha / revogação no
+// dashboard) continuava sendo aceito. Trade-off aceito: uma chamada
+// HTTPS extra por requisição autenticada (latência de ida e volta ao
+// Supabase) em troca de revogação com efeito imediato — nenhuma
+// aceitação de token revogado. O verificador continua injetável
+// (setAuthVerifier) para os testes usarem stub sem rede.
 
 export interface SupabaseUser {
   id: string;
@@ -36,24 +41,15 @@ export class SupabaseAuthNotConfigured extends Error {
   }
 }
 
-const TOKEN_CACHE_TTL_MS = 60_000;
-
 let customVerifier: AuthVerifier | null = null;
-const tokenCache = new Map<string, { user: SupabaseUser; expiresAt: number }>();
 
 /** Injeta um verificador (testes). null restaura o padrão. */
 export function setAuthVerifier(verifier: AuthVerifier | null): void {
   customVerifier = verifier;
-  tokenCache.clear();
 }
 
 export function supabaseAuthConfigured(): boolean {
   return Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY);
-}
-
-function tokenCacheKey(token: string): string {
-  // O token nunca é usado como chave em claro nem logado: só o hash.
-  return createHash('sha256').update(token).digest('hex');
 }
 
 async function verifyWithSupabase(token: string): Promise<SupabaseUser | null> {
@@ -84,15 +80,12 @@ async function verifyWithSupabase(token: string): Promise<SupabaseUser | null> {
  * Verifica o Bearer token e devolve { id (sub), email } ou null quando
  * inválido. Lança SupabaseAuthNotConfigured quando SUPABASE_URL ou
  * SUPABASE_ANON_KEY não estão configurados.
+ *
+ * Sem cache: cada chamada verifica o token no Supabase Auth, para
+ * que um token revogado seja rejeitado imediatamente (ver o
+ * comentário no topo deste arquivo e docs/DECISOES.md, seção B1).
  */
 export async function verifySupabaseToken(token: string): Promise<SupabaseUser | null> {
   if (customVerifier) return customVerifier(token);
-  const key = tokenCacheKey(token);
-  const cached = tokenCache.get(key);
-  if (cached && cached.expiresAt > Date.now()) return cached.user;
-  const user = await verifyWithSupabase(token);
-  if (user) {
-    tokenCache.set(key, { user, expiresAt: Date.now() + TOKEN_CACHE_TTL_MS });
-  }
-  return user;
+  return verifyWithSupabase(token);
 }

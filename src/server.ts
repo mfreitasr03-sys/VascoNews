@@ -1476,6 +1476,13 @@ async function handleBolaoProfile(request: FastifyRequest, reply: FastifyReply) 
   if (name.length < 2) {
     return reply.code(400).send({ error: 'nome deve ter ao menos 2 caracteres' });
   }
+  // Limite de 120 caracteres (correção da auditoria da PR #29): sem
+  // teto, um nome gigante vira DoS de armazenamento e quebra layout.
+  // O CHECK users_name_length_chk na migration 012 é defesa em
+  // profundidade para escrita direta no banco.
+  if (name.length > 120) {
+    return reply.code(400).send({ error: 'nome deve ter no maximo 120 caracteres' });
+  }
   const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
   if (!isValidBrPhone(phone)) {
     return reply.code(400).send({ error: 'telefone invalido (formato BR esperado)' });
@@ -1502,7 +1509,11 @@ async function handleBolaoProfile(request: FastifyRequest, reply: FastifyReply) 
       `INSERT INTO users (id, email, name, phone, age_confirmed, age_confirmed_at)
          VALUES ($1, $2, $3, $4, TRUE, now())
        ON CONFLICT (id) DO UPDATE SET
-         email = EXCLUDED.email,
+         -- Nunca sobrescrever o e-mail existente com NULL: o JWT
+         -- pode vir sem e-mail (ex.: provedor sem e-mail verificado)
+         -- e o upsert apagaria o e-mail já cadastrado. COALESCE
+         -- preserva o e-mail existente quando o JWT não traz um.
+         email = COALESCE(EXCLUDED.email, users.email),
          name = EXCLUDED.name,
          phone = EXCLUDED.phone,
          age_confirmed = TRUE,
@@ -1512,6 +1523,15 @@ async function handleBolaoProfile(request: FastifyRequest, reply: FastifyReply) 
     );
     return { profile: toPublicProfile(rows[0]) };
   } catch (err) {
+    // Corrida (correção da auditoria da PR #29): o pré-cheque de
+    // e-mail acima NÃO é atômico com o INSERT — dois POSTs
+    // simultâneos com o mesmo e-mail passam no SELECT e um deles
+    // bate no UNIQUE de users.email (PG 23505). A corrida responde
+    // 409 (mesma mensagem do pré-cheque), nunca 500.
+    const pgCode = (err as { code?: unknown } | null | undefined)?.code;
+    if (pgCode === '23505') {
+      return reply.code(409).send({ error: 'email ja cadastrado em outra conta' });
+    }
     request.log.error({ err, msg: 'bolao_profile_error' });
     return reply.code(500).send({ error: 'falha ao salvar perfil' });
   }

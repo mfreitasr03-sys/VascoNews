@@ -1003,21 +1003,39 @@ nunca vai no repo, no chat ou na PR.
 Verificação do token no backend (`src/bolao/auth.ts`): GET
 `${SUPABASE_URL}/auth/v1/user` com `apikey: <anon>` +
 `Authorization: Bearer <token>` — autoritativo tanto para HS256
-quanto ES256, sem gerir segredo JWT. Cache em memória de 60 s por
-hash SHA-256 do token. O verificador é injetável (`setAuthVerifier`)
+quanto ES256, sem gerir segredo JWT. **SEM cache de verificação
+(decisão B1, correção da auditoria da PR #29):** o token é
+verificado no endpoint do Supabase Auth a CADA requisição
+autenticada. Uma versão anterior guardava o resultado por 60 s em
+memória (por hash SHA-256 do token); nesse intervalo um token
+revogado (logout / troca de senha / revogação no dashboard)
+continuava sendo aceito. Trade-off aceito: uma chamada HTTPS extra
+por requisição autenticada (latência de ida e volta ao Supabase)
+em troca de revogação com efeito imediato — nenhuma aceitação de
+token revogado. O verificador é injetável (`setAuthVerifier`)
 para os testes usarem stub sem rede. Sem `SUPABASE_URL` ou
 `SUPABASE_ANON_KEY`, os endpoints autenticados respondem 503 (mesmo
 padrão do `INGEST_TOKEN` ausente); sem token ou token inválido, 401.
 Mapeamento: `public.users.id = auth.users.id` (sub do JWT);
 `POST /bolao/profile` faz o upsert (id=sub, e-mail do JWT). Se o
 e-mail já existir em `users` com OUTRO id, 409 — nunca fazer link
-por e-mail (risco de sequestro de conta).
+por e-mail (risco de sequestro de conta). A corrida entre o
+pré-cheque de e-mail e o INSERT (dois POSTs simultâneos com o
+mesmo e-mail) também responde 409: o erro PG 23505 (unique
+violation de `users.email`) é mapeado para 409 no catch, nunca
+500. E o upsert NUNCA sobrescreve o e-mail existente com NULL: se
+o JWT vier sem e-mail, o e-mail já cadastrado é preservado
+(`COALESCE(EXCLUDED.email, users.email)`).
 
 Migration 012 (`db/migrations/012_bolao_cadastro.sql`, idempotente):
 (a) `users` ganha `name`, `phone`, `age_confirmed` (BOOLEAN NOT NULL
 DEFAULT FALSE) e `age_confirmed_at`, com CHECK exigindo nome +
 telefone só quando `age_confirmed` é true — os testes da B0 (users
-só com e-mail) continuam passando; (b) `bolao_points_history`
+só com e-mail) continuam passando — e CHECK limitando o nome a 120
+caracteres; a checagem de existência de cada CHECK filtra pela
+tabela certa (`pg_constraint` + `pg_class`/`conrelid`), para um
+constraint homônimo em outra tabela não fazer a migration pular a
+criação nesta; (b) `bolao_points_history`
 (append-only, um lançamento por palpite apurado —
 `prediction_id` UNIQUE, total = soma, `scored_at`) — a B4 escreverá
 `bolao_scoring` + history na mesma transação; (c) RLS habilitado em
@@ -1042,9 +1060,9 @@ não existirem, cria o shim `auth.uid()` (lendo
 
 Endpoints (`src/server.ts`, com alias `/api/`):
 `POST /bolao/profile` (auth; cria/atualiza nome, telefone e
-confirmação 18+ — validações 400: nome ≥ 2 caracteres, telefone
-formato básico BR, `age_confirmed` deve ser true — D6; devolve o
-perfil do próprio usuário); `GET /bolao/me` (auth; 404 se o perfil
+confirmação 18+ — validações 400: nome entre 2 e 120 caracteres,
+telefone formato básico BR, `age_confirmed` deve ser true — D6;
+devolve o perfil do próprio usuário); `GET /bolao/me` (auth; 404 se o perfil
 ainda não foi criado); `GET /bolao/me/history` (auth; join history +
 matches, vazio até a B4 preencher; `limit` 1–100, padrão 20);
 `GET /bolao/ranking` (público; exige `edition_id` UUID válido;
@@ -1059,10 +1077,14 @@ total + exatos + artilheiros determina os vencedores — o desempate
 por vencedores nunca muda a ordem sozinho; ele existe por
 fidelidade à ordem D3.)
 
-Testes em `test/bolao-b1.test.ts` (9 testes: migration 2x + RLS,
+Testes em `test/bolao-b1.test.ts` (14 testes: migration 2x + RLS,
 profile 400/409, isolamento, RLS nível banco como
 `authenticated`/`anon`, history vazio/preenchido, ranking com
-desempate e sem PII, 401/503).
+desempate e sem PII, 401/503, e as 5 correções da auditoria da
+PR #29 — nome com 121 caracteres → 400, upsert sem e-mail no JWT
+preserva o e-mail, corrida 409 via unique violation simulada,
+migration 012 reaplicada 2x com a checagem por tabela e o CHECK de
+120 caracteres, e token revogado rejeitado imediatamente sem cache).
 
 Pendências: B2 (carga de jogos/resultados via API-Football), B3
 (telas + palpites) e B4 (apuração escrevendo scoring + history na

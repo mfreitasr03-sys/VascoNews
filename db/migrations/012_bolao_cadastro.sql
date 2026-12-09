@@ -48,13 +48,32 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS age_confirmed_at TIMESTAMPTZ;
 -- Quem confirma 18+ tem que ter nome e telefone preenchidos. O CHECK
 -- não barra name/phone com age_confirmed FALSE (perfil incompleto),
 -- nem os users da B0 (só e-mail, age_confirmed FALSE por padrão).
+-- A checagem de existência filtra pela TABELA certa (pg_constraint
+-- + pg_class/conrelid): sem o join, um constraint de mesmo nome em
+-- outra tabela faria a migration pular a criação nesta (correção da
+-- auditoria da PR #29).
 DO $$
 BEGIN
   IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint WHERE conname = 'users_age_confirmed_chk'
+    SELECT 1 FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
+     WHERE c.conname = 'users_age_confirmed_chk' AND t.relname = 'users'
   ) THEN
     ALTER TABLE users ADD CONSTRAINT users_age_confirmed_chk
       CHECK ((NOT age_confirmed) OR (name IS NOT NULL AND phone IS NOT NULL));
+  END IF;
+END $$;
+
+-- Nome com no máximo 120 caracteres (correção da auditoria da
+-- PR #29): o handler do POST /bolao/profile responde 400 acima
+-- disso; o CHECK é defesa em profundidade para escrita direta.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
+     WHERE c.conname = 'users_name_length_chk' AND t.relname = 'users'
+  ) THEN
+    ALTER TABLE users ADD CONSTRAINT users_name_length_chk
+      CHECK (name IS NULL OR char_length(name) <= 120);
   END IF;
 END $$;
 
