@@ -18,7 +18,7 @@ export default defineConfig({
         name: 'Vasco News',
         short_name: 'Vasco News',
         description:
-          'Agregador independente (não oficial) de notícias sobre o Vasco da Gama.',
+          'Portal independente (não oficial) de notícias sobre o Vasco da Gama.',
         lang: 'pt-BR',
         start_url: '/',
         scope: '/',

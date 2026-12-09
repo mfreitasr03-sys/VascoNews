@@ -1,10 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="96" fill="#0b0b0d"/>
-  <rect x="72" y="96" width="368" height="52" rx="12" fill="#f4f4f5"/>
-  <rect x="72" y="176" width="240" height="28" rx="10" fill="#3f3f46"/>
-  <rect x="72" y="224" width="300" height="28" rx="10" fill="#3f3f46"/>
-  <rect x="72" y="292" width="368" height="120" rx="16" fill="#18181b"/>
-  <circle cx="118" cy="352" r="34" fill="#0ea5e9"/>
-  <rect x="176" y="332" width="200" height="20" rx="8" fill="#e4e4e7"/>
-  <rect x="176" y="366" width="140" height="16" rx="8" fill="#71717a"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Vasco News">
+  <title>Vasco News</title>
+  <!-- Ícone do app (Etapa 3.6c): faixa branca subindo com VN em vermelho. Letras em paths (sem dependência de fonte) — funciona como favicon e ícone do manifest. -->
+  <defs>
+    <path id="l-v" d="M0 0H30L65 140H35Z M70 0H100L65 140H35Z"/>
+    <path id="l-n" d="M8 0H38V140H8Z M8 0H38L92 140H62Z M62 0H92V140H62Z"/>
+  </defs>
+  <rect width="512" height="512" rx="96" fill="#0b0b0c"/>
+  <g transform="translate(256 256) rotate(-16)">
+    <rect x="-310" y="-100" width="620" height="200" fill="#ffffff"/>
+    <g transform="translate(-127 -84) scale(1.2)" fill="#E30613">
+      <use href="#l-v"/>
+      <use href="#l-n" x="112"/>
+    </g>
+  </g>
 </svg>
