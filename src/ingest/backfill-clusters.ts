@@ -23,8 +23,11 @@
 // Limitação conhecida: dois artigos acima do corte, sem cluster e com
 // títulos similares entre si ficam com singletons separados neste backfill
 // (não são agrupados); o reagrupamento em lote (`npm run cluster`, Etapa 2)
-// os une na próxima execução, e novas ingestões já agrupam pares similares
-// no momento da inserção. O limiar de similaridade NÃO mudou (0,85).
+// os une na próxima execução, e novas ingestões já agrupam pares do mesmo
+// fato no momento da inserção — desde a PR (C) pela regra de clustering
+// (config/clustering.json: título >= 0,5, ou nome próprio compartilhado
+// com título >= 0,25, janela 72h), não mais só pelo limiar de dedup
+// (0,85, 48h). O limiar de DEDUP em si NÃO mudou.
 
 import 'dotenv/config';
 import type pg from 'pg';

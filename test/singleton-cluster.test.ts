@@ -1,7 +1,9 @@
 // singleton-cluster.test.ts — cluster de 1 (fix do feed vazio).
 //
 // Regra: todo artigo pertence a um cluster, mesmo sozinho. O limiar de
-// similaridade NÃO mudou (Jaccard >= 0,85, 48h).
+// DEDUP NÃO mudou (Jaccard >= 0,85, src/ingest/dedup.ts); a vinculação
+// na ingestão segue config/clustering.json (título >= 0,5, ou nome
+// próprio compartilhado com título >= 0,25, janela 72h) — PR (C).
 //   (a) artigo isolado aparece (ganha cluster de 1 na ingestão);
 //   (b) par similar agrupa no mesmo cluster;
 //   (c) par diferente não agrupa (dois singletons).
@@ -12,8 +14,11 @@ import { describe, it, expect } from 'vitest';
 import { storeArticle } from '../src/ingest/run.js';
 import { backfillSingletonClusters } from '../src/ingest/backfill-clusters.js';
 import { TITLE_SIMILARITY_THRESHOLD, titleSimilarity } from '../src/ingest/dedup.js';
+import { loadIntelligenceConfig } from '../src/intelligence/config.js';
 import type { NormalizedArticle } from '../src/ingest/rss.js';
 import type { SourceConfig } from '../src/config.js';
+
+const intel = loadIntelligenceConfig();
 
 const source: SourceConfig = {
   slug: 'vasco-noticias',
@@ -70,6 +75,9 @@ function makeFakePool() {
       }
       if (sql.includes('FROM articles a')) {
         // findSimilarInWindow: artigos na janela, exceto o próprio hash.
+        // A janela é filtrada pelo SQL em produção; aqui o fake devolve
+        // todos e o sameFact (regra de clustering) aplica a janela no
+        // código — por isso a linha carrega published_at.
         const rows = [...articles]
           .filter((a) => a.urlHash !== String(params?.[0]))
           .sort((a, b) => b.publishedAt.getTime() - a.publishedAt.getTime())
@@ -77,6 +85,7 @@ function makeFakePool() {
           .map((a) => ({
             id: a.id,
             title: a.title,
+            published_at: a.publishedAt,
             cluster_id: links.find((l) => l.articleId === a.id)?.clusterId ?? null,
           }));
         return { rows, rowCount: rows.length };
@@ -93,12 +102,20 @@ function ctxWith(pool: unknown) {
     categoryIds: new Map([['geral', 'cat-geral']]),
     sourceIds: new Map([['vasco-noticias', 'src-vasco-noticias']]),
     retentionCutoff: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000),
+    clustering: intel.clustering,
+    persons: intel.relevance.signals.persons,
   };
 }
 
 describe('limiar de similaridade', () => {
-  it('continua 0,85 (a correção não baixou o limiar)', () => {
+  it('o limiar de DEDUP continua 0,85 (a correção não o baixou)', () => {
     expect(TITLE_SIMILARITY_THRESHOLD).toBe(0.85);
+  });
+
+  it('a vinculação na ingestão usa a regra de clustering, não o dedup', () => {
+    expect(intel.clustering.title_threshold).toBe(0.5);
+    expect(intel.clustering.entity_title_threshold).toBe(0.25);
+    expect(intel.clustering.window_hours).toBe(72);
   });
 
   it('par similar do teste tem Jaccard >= 0,85; par diferente tem 0', () => {

@@ -1,1 +1,14 @@
-{"entity_title_threshold":0.25,"notes":["Clustering da Etapa 2: agrupar noticias do mesmo fato.","title_threshold: similaridade de Jaccard do titulo (>=) para agrupar por titulo sozinho.","entity_title_threshold: similaridade minima do titulo quando os artigos compartilham uma pessoa da config/relevance.json (nomes de elenco/comissao). Ex.: 'Vasco anuncia a compra de Robert Renan' + 'Robert Renan comemora permanencia no Vasco' tem Jaccard 0,33 e compartilha 'robert renan' — mesmo fato.","window_hours: so agrupar artigos publicados dentro desta janela.","Representante do cluster: maior relevancia; empate = publicado primeiro."],"title_threshold":0.5,"version":1,"window_hours":72}
+{
+  "entity_title_threshold": 0.25,
+  "notes": [
+    "Clustering da Etapa 2: agrupar noticias do mesmo fato.",
+    "title_threshold: similaridade de Jaccard do titulo (>=) para agrupar por titulo sozinho.",
+    "entity_title_threshold: similaridade minima do titulo quando os artigos compartilham uma pessoa de config/squad.json (elenco/comissao + alvos de mercado, via loader em src/intelligence/config.ts \u2014 NAO de config/relevance.json: relevance.json nao tem mais `persons` desde a PR #6). Ex.: 'Vasco anuncia a compra de Robert Renan' + 'Robert Renan comemora permanencia no Vasco' tem Jaccard 0,33 e compartilha 'robert renan' \u2014 mesmo fato.",
+    "window_hours: so agrupar artigos publicados dentro desta janela.",
+    "Representante do cluster: maior relevancia; empate = publicado primeiro.",
+    "v2 (PR (C)): a nota de entity_title_threshold citava config/relevance.json, que nao tem mais `persons` \u2014 a fonte e config/squad.json. A regra em si nao mudou; a vinculacao na ingestao (src/ingest/run.ts) passa a usar esta mesma regra (antes usava so Jaccard >= 0,85 em 48h)."
+  ],
+  "title_threshold": 0.5,
+  "version": 2,
+  "window_hours": 72
+}

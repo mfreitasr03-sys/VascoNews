@@ -534,3 +534,65 @@ agrupamento (um artigo pertence a no máximo 1 cluster na Etapa 1).
   app, `onError` marca a imagem como quebrada e o card mostra o fallback
   de textura (`card-thumb-fallback`, `app/src/components/ArticleCard.tsx`
   e `ClusterCard.tsx`, só leitura nesta PR).
+
+# Decisões — PR (C): clustering por nomes próprios + ranking da CBF
+
+## Clustering na ingestão compara nomes próprios (o lote já comparava)
+
+- Achado da investigação: a hipótese de que a PR #6 tinha quebrado a
+  fonte de nomes estava ERRADA no caminho em lote — o loader
+  (`src/intelligence/config.ts`, `loadIntelligenceConfig`) já soma
+  `squad.json` (elenco + alvos de mercado) em
+  `relevance.signals.persons`, e `runClustering`
+  (`src/intelligence/run.ts`) passa essa lista a `clusterArticles`.
+  O que estava quebrado era a INGESTÃO: `storeArticle`
+  (`src/ingest/run.ts`) vinculava só por Jaccard >= 0,85 em 48h (limiar
+  de dedup) e ignorava nomes próprios — dois artigos do mesmo fato com
+  Jaccard baixo (ex.: 0,33 no par Robert Renan) viravam singletons
+  separados, e só o `npm run cluster` os uniria, que não roda sozinho
+  em produção (a rodada de ingestão só chama `classifyUnscored`).
+- Correção: `storeArticle` usa a mesma regra do clustering em lote
+  (`sameFact`, `src/intelligence/cluster.ts`): Jaccard do título >=
+  `title_threshold` (0,5), OU nomes próprios compartilhados com
+  Jaccard >= `entity_title_threshold` (0,25), janela `window_hours`
+  (72h) — tudo de `config/clustering.json`, com os nomes de
+  `config/squad.json` via loader (passados pelo `DbContext`, montado
+  em `loadDbContext`). O limiar de DEDUP (0,85, `src/ingest/dedup.ts`)
+  NÃO mudou: ele decide duplicata, não cluster. A janela de 48h da
+  ingestão foi unificada para os 72h da config (a config é a
+  especificação; a ingestão era o ponto fora dela).
+- A nota de `config/clustering.json` citava `config/relevance.json`
+  como fonte das pessoas — desatualizada desde a PR #6
+  (`relevance.json` não tem mais `persons`; ver `test/squad.test.ts`).
+  Corrigida para `config/squad.json` (versão da config 1 -> 2).
+
+## Ranking da CBF -> Jogo; ranking de dribles -> Mercado
+
+- Decisão: ranking nacional de clubes da CBF / posição do Vasco no
+  ranking (resultado esportivo) é Jogo. Frases adicionadas às
+  palavras-chave de jogo (`config/categories.json`, v3): "ranking da
+  cbf" e "ranking nacional de clubes". "ranking" sozinho NÃO é
+  palavra-chave — senão "ranking de dribles" viraria Jogo.
+- "alvo"/"alvos" viraram palavra-chave de Mercado (linguagem de
+  mercado: "Alvos do Vasco..."). Achado: o artigo do ranking de
+  dribles caía em Outros (não em Mercado, como se supunha) — a
+  correção o move para Mercado, e o teste pina isso.
+- Casos reais (títulos + trechos do banco local / eval-60):
+  "Ranking da CBF 2027: Flamengo lidera e Vasco entra no top 5"
+  (eval-60, linha 20) -> Jogo; "Vasco subiu 17 posições no ranking
+  da CBF em três anos" -> Jogo (antes caía em Base por "competições
+  de base" no trecho); "Alvos do Vasco, Mosquera e Kaio César se
+  destacam em ranking de dribles" -> Mercado; "Com Corinthians
+  líder, CBF divulga Ranking Nacional do futebol feminino" continua
+  Outros (artigo irrelevante, relevância 0 — a regra de ouro manda
+  para Outros antes de qualquer palavra-chave).
+- O rótulo do eval-60, linha 20, foi corrigido junto (outros ->
+  jogo): o ground truth estava errado — o classificador antigo
+  devolvia outros e o rótulo espelhava o classificador, não um
+  julgamento independente. Sem a correção do rótulo, o eval-60
+  cairia 58/60 -> 57/60 por um "erro" que é a correção ordenada.
+- Artigos JÁ classificados não são reclassificados (backfill só
+  cobre os sem score; invalidação por content_hash) — os 3 artigos
+  de ranking já no banco continuam com a categoria antiga até uma
+  reclassificação forçada, fora desta PR. A regra vale para artigos
+  classificados daqui em diante.

@@ -97,6 +97,54 @@ describe('desempenho de jogador do elenco -> Jogo (exemplos reais)', () => {
   });
 });
 
+describe('ranking da CBF -> Jogo; ranking de dribles -> Mercado (exemplos reais)', () => {
+  it('Ranking da CBF 2027 (eval-60, linha 20): Jogo, não Outros', () => {
+    // Título + trecho reais do eval-60. Antes caía em Outros (nenhuma
+    // palavra-chave casava); o rótulo do eval foi corrigido junto
+    // (outros -> jogo — o ground truth estava errado, ver docs/DECISOES.md).
+    const r = classify(
+      'Ranking da CBF 2027: Flamengo lidera e Vasco entra no top 5; veja lista',
+      'A Confederação Brasileira de Futebol (CBF) divulgou oficialmente nesta segunda-feira (7) o Ranking Nacional de Clubes de 2027, reunindo 246 equipes do futebol masculino. O Flamengo manteve a liderança isolada da classificação geral com 15.832 pontos acumulados nas últimas…',
+    );
+    expect(r.primary).toBe('jogo');
+  });
+
+  it('Vasco subiu 17 posições no ranking da CBF: Jogo, não Base', () => {
+    // Título + trecho reais do banco local. Antes caía em Base por
+    // "competições de base" no trecho; a frase "ranking da cbf" decide.
+    const r = classify(
+      'Vasco subiu 17 posições no ranking da CBF em três anos',
+      'Há alguns anos, o Vasco da Gama ficou de fora de competições de base por estar fora do Top-20 da CBF. O post Vasco subiu 17 posições no ranking da CBF em três anos apareceu primeiro em Vasco Notícias.',
+    );
+    expect(r.primary).toBe('jogo');
+  });
+
+  it('ranking de dribles de alvos do Vasco: Mercado, não Jogo', () => {
+    // Título + trecho reais do banco local. "ranking" sozinho NÃO é
+    // palavra-chave de Jogo (só as frases "ranking da cbf" e "ranking
+    // nacional de clubes"); "alvos" é mercado. Antes desta PR caía em
+    // Outros — a distinção ranking da CBF vs ranking de alvos é o ponto.
+    const r = classify(
+      'Alvos do Vasco, Mosquera e Kaio César se destacam em ranking de dribles',
+      'Colombiano do Bragantino lidera levantamento, enquanto Andrés Gómez e Kaio César também aparecem entre os destaques da estatística. O post Alvos do Vasco, Mosquera e Kaio César se destacam em ranking de dribles apareceu primeiro em Vasco Notícias.',
+    );
+    expect(r.primary).toBe('mercado-da-bola');
+  });
+
+  it('Ranking Nacional do futebol feminino (sem Vasco): continua Outros', () => {
+    // Título + trecho reais do banco local. Artigo irrelevante (relevância
+    // 0, sem sinal do Vasco) — a regra de ouro manda para Outros antes de
+    // qualquer palavra-chave; "ranking nacional de clubes" nem casa aqui
+    // (é "ranking nacional do futebol feminino").
+    const r = classify(
+      'Com Corinthians líder, CBF divulga Ranking Nacional do futebol feminino',
+      'A entidade divulgou o ranqueamento após o fim da temporada de 2026 nesta terça-feira (8/12)',
+      false,
+    );
+    expect(r.primary).toBe('outros');
+  });
+});
+
 describe('o classificador nunca emite `geral` (dados reais)', () => {
   it('nenhum dos 90 títulos rotulados vira `geral`', () => {
     const files = ['data/eval-60.jsonl', 'data/eval-30-novos.jsonl'];
