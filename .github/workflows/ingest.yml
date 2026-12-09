@@ -1,0 +1,132 @@
+name: Ingest (Vasco News)
+
+# (D): COM schedule (automatico a cada 10 min) + disparo manual.
+# Substitui o D1 manual: mesmo comportamento (acordar API, 202/409,
+# acompanhar /ingestion/status ate o fim), mais o agendamento.
+# Repositorio PUBLICO: minutos ilimitados no GitHub Actions.
+"on":
+  schedule:
+    # Repositorio PUBLICO: 6 execucoes/hora, minutos ilimitados no GitHub Actions.
+    # Se o repositorio virar PRIVADO, trocar a linha abaixo por:
+    #   - cron: "7,37 * * * *"
+    - cron: "2,12,22,32,42,52 * * * *"
+  workflow_dispatch:
+    inputs:
+      acao:
+        description: "O que executar"
+        type: choice
+        required: true
+        default: ingestao
+        options:
+          - ingestao
+          - testar_trava
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ingest
+  cancel-in-progress: false
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Acordar a API (a Render dorme)
+        env:
+          API_URL: https://vasconews.onrender.com
+        run: |
+          for i in $(seq 1 20); do
+            if curl -sf -o /dev/null --max-time 20 "$API_URL/health"; then
+              echo "API acordada"; exit 0
+            fi
+            echo "Aguardando a API ($i/20)"; sleep 10
+          done
+          echo "API nao respondeu"; exit 1
+
+      - name: Testar trava (dois POST /ingest seguidos)
+        if: ${{ inputs.acao == 'testar_trava' }}
+        env:
+          INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
+          API_URL: https://vasconews.onrender.com
+        run: |
+          set -eu
+          # Imprime SOMENTE os dois codigos HTTP. O token nunca e exibido:
+          # vai apenas no header Authorization e o corpo da resposta e descartado.
+          CODE1=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 \
+            -X POST "$API_URL/ingest" -H "Authorization: Bearer $INGEST_TOKEN")
+          CODE2=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 \
+            -X POST "$API_URL/ingest" -H "Authorization: Bearer $INGEST_TOKEN")
+          echo "POST 1: $CODE1"
+          echo "POST 2: $CODE2"
+          if [ "$CODE1" != "202" ] || [ "$CODE2" != "409" ]; then
+            echo "Trava NAO validada: esperado 202 e depois 409."
+            exit 1
+          fi
+          echo "Trava validada: 202 e 409."
+
+      - name: Disparar ingestao e acompanhar ate o fim
+        if: ${{ inputs.acao != 'testar_trava' }}
+        env:
+          INGEST_TOKEN: ${{ secrets.INGEST_TOKEN }}
+          API_URL: https://vasconews.onrender.com
+        run: |
+          set -eu
+          # Estado anterior, para distinguir a rodada desta execucao de rodadas antigas.
+          PREVIOUS=$(curl -s --max-time 30 "$API_URL/ingestion/status")
+          PREVIOUS_RUN_ID=$(echo "$PREVIOUS" | jq -r '.last_run.run_id // empty')
+
+          RESP=$(curl -s --max-time 60 -w "\n%{http_code}" \
+            -X POST "$API_URL/ingest" -H "Authorization: Bearer $INGEST_TOKEN")
+          CODE=$(echo "$RESP" | tail -n 1)
+          BODY=$(echo "$RESP" | sed '$d')
+          echo "POST /ingest: $CODE"
+          if [ "$CODE" != "202" ] && [ "$CODE" != "409" ]; then
+            echo "Ingest falhou com HTTP $CODE"
+            exit 1
+          fi
+          RUN_ID=""
+          if [ "$CODE" = "202" ]; then
+            RUN_ID=$(echo "$BODY" | jq -r '.run_id // empty')
+            echo "run_id: $RUN_ID"
+          else
+            echo "Rodada ja em curso (409): aguardando o fim dela."
+          fi
+
+          # Acompanha /ingestion/status ate a rodada terminar (limite 10 min).
+          # Campos confirmados na API (ver GET /ingestion/status): current_run.run_id,
+          # last_run.run_id e last_run.status ("done" ou "error"). Os dois podem ser
+          # null quando nenhuma rodada rodou desde o ultimo deploy/restart do servico
+          # (current_run/last_run vivem em memoria); o script tolera null com "// empty".
+          for _ in $(seq 1 60); do
+            sleep 10
+            STATUS=$(curl -s --max-time 30 "$API_URL/ingestion/status")
+            CURRENT=$(echo "$STATUS" | jq -r '.current_run.run_id // empty')
+            LAST_ID=$(echo "$STATUS" | jq -r '.last_run.run_id // empty')
+            LAST_STATUS=$(echo "$STATUS" | jq -r '.last_run.status // empty')
+            if [ -n "$RUN_ID" ] && [ "$LAST_ID" = "$RUN_ID" ]; then
+              if [ "$LAST_STATUS" = "done" ]; then
+                echo "Rodada $RUN_ID concluida com sucesso."
+                echo "$STATUS" | jq '{last_run: .last_run}'
+                exit 0
+              fi
+              if [ "$LAST_STATUS" = "error" ]; then
+                echo "Rodada $RUN_ID terminou com erro."
+                echo "$STATUS" | jq '{last_run: .last_run}'
+                exit 1
+              fi
+            elif { [ "$CODE" = "409" ] || [ -z "$RUN_ID" ]; } && [ -z "$CURRENT" ] && [ -n "$LAST_ID" ] && [ "$LAST_ID" != "$PREVIOUS_RUN_ID" ]; then
+              if [ "$LAST_STATUS" = "done" ]; then
+                echo "Rodada em curso concluida com sucesso."
+                exit 0
+              fi
+              if [ "$LAST_STATUS" = "error" ]; then
+                echo "Rodada em curso terminou com erro."
+                echo "$STATUS" | jq '{last_run: .last_run}'
+                exit 1
+              fi
+            fi
+          done
+          echo "Tempo esgotado aguardando a rodada (10 min)."
+          exit 1
