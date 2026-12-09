@@ -7,6 +7,7 @@ import type {
   CategoryInfo,
   ClusterDetail,
   FeedResponse,
+  PublicArticleDetail,
   SourceInfo,
 } from './types';
 
@@ -103,6 +104,13 @@ export function fetchArticles(opts: {
   limit?: number;
 }): Promise<ArticlesResponse> {
   return fetchJson<ArticlesResponse>(buildArticlesUrl(opts));
+}
+
+// Matéria completa (Etapa 3.8): o detalhe de um artigo, com full_text,
+// autor e base de republicação quando o backend coletou o texto. O feed
+// continua trazendo só o trecho.
+export function fetchArticle(id: string): Promise<PublicArticleDetail> {
+  return fetchJson<PublicArticleDetail>(`/articles/${encodeURIComponent(id)}`);
 }
 
 export async function fetchSources(): Promise<SourceInfo[]> {
