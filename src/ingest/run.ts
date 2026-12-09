@@ -31,6 +31,7 @@ import {
   storeVideo,
 } from './youtube-rss.js';
 import { normalizeTitle, isDuplicateTitle } from './dedup.js';
+import { applyFonteFilter, displayPrimarySource } from './fonte.js';
 import { isArticleTakenDown } from './takedowns.js';
 import { runRetention, retentionCutoff } from './retention.js';
 import { sameFact } from '../intelligence/cluster.js';
@@ -54,6 +55,10 @@ export interface IngestStats {
   // Conteúdo com retirada ativa (política editorial): nem entra no
   // banco — a trava contra republicação automática do retirado.
   skippedTakedown?: number;
+  // Netvasco com filtro de Fonte (migration 010): item descartado
+  // porque o marcador "Fonte:" não casa com a allow-list da fonte
+  // (ou não existe) — origem fora do recorte ou não comprovável.
+  skippedFonte?: number;
   skipped: boolean;
   skipReason?: string;
   error?: string;
@@ -171,8 +176,9 @@ export async function storeArticle(
     inserted = await ctx.pool.query<{ id: string }>(
       `INSERT INTO articles
          (source_id, external_id, url, url_hash, title, excerpt,
-          image_url, published_at, lang, title_norm, raw, original_author)
-       SELECT $1,$2,$3,$4::text,$5,$6,$7,$8,$9,$10,$11::jsonb,$12
+          image_url, published_at, lang, title_norm, raw, original_author,
+          primary_source, primary_source_raw)
+       SELECT $1,$2,$3,$4::text,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13,$14
         WHERE NOT EXISTS (
           SELECT 1 FROM content_takedowns t
            WHERE t.content_kind = 'article' AND t.content_ref = $4::text AND t.status = 'active'
@@ -194,6 +200,10 @@ export async function storeArticle(
         // Autor original do RSS (regra 1 da republicação integral,
         // art. 46, I, a); NULL quando não assinado — a exceção permite.
         article.author ?? null,
+        // Fonte primária (só Netvasco, migration 010): chave do veículo
+        // original + marcador "Fonte:" completo. NULL nas demais fontes.
+        article.primarySource ?? null,
+        article.primarySourceRaw ?? null,
       ],
     );
   } catch (err) {
@@ -391,6 +401,25 @@ export async function ingestSource(
 
     stats.fetched = articles.length;
 
+    // Filtro de Fonte (só fontes com `allowed_fonte` em config — hoje
+    // só o Netvasco, migration 010): só entram matérias cuja Fonte
+    // casa com a allow-list (GE, X, Lance, UOL, Gazeta). Vale para o
+    // caminho real e para o dry-run. `fetched` continua contando o
+    // que o feed devolveu; o descarte vai para `skippedFonte`.
+    if (source.type === 'rss' && source.allowed_fonte && source.allowed_fonte.length > 0) {
+      const filtered = applyFonteFilter(articles, source.allowed_fonte);
+      articles = filtered.kept;
+      stats.skippedFonte = filtered.skippedFonte;
+      log({
+        level: 'info',
+        msg: 'ingest_fonte_filter',
+        source: source.slug,
+        fetched: stats.fetched,
+        kept: articles.length,
+        skippedFonte: filtered.skippedFonte,
+      });
+    }
+
     if (opts.dryRun || !ctx) {
       // Dedup em memória: por url_hash e por similaridade de título.
       const seenHashes = new Set<string>();
@@ -420,6 +449,9 @@ export async function ingestSource(
           published_at: a.publishedAt?.toISOString() ?? null,
           url: a.url,
           image_url: a.imageUrl,
+          ...(a.primarySource
+            ? { primary_source: displayPrimarySource(a.primarySource) ?? a.primarySource }
+            : {}),
         });
       }
     } else {
@@ -453,6 +485,8 @@ export const dryRunSample: Array<{
   published_at: string | null;
   url: string;
   image_url: string | null;
+  // Fonte primária exibida (só Netvasco, migration 010).
+  primary_source?: string;
 }> = [];
 
 /**
@@ -605,10 +639,11 @@ export async function runIngest(opts: {
       clustered: acc.clustered + r.clustered,
       skippedTooOld: acc.skippedTooOld + (r.skippedTooOld ?? 0),
       skippedTakedown: acc.skippedTakedown + (r.skippedTakedown ?? 0),
+      skippedFonte: acc.skippedFonte + (r.skippedFonte ?? 0),
       errors: acc.errors + (r.error ? 1 : 0),
       skipped: acc.skipped + (r.skipped ? 1 : 0),
     }),
-    { fetched: 0, inserted: 0, duplicatesUrl: 0, duplicatesTitle: 0, clustered: 0, skippedTooOld: 0, skippedTakedown: 0, errors: 0, skipped: 0 },
+    { fetched: 0, inserted: 0, duplicatesUrl: 0, duplicatesTitle: 0, clustered: 0, skippedTooOld: 0, skippedTakedown: 0, skippedFonte: 0, errors: 0, skipped: 0 },
   );
   log({ level: 'info', msg: 'ingest_done', dryRun: opts.dryRun, ...totals });
 

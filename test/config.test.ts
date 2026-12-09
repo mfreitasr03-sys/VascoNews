@@ -8,12 +8,12 @@ const dir = path.dirname(fileURLToPath(import.meta.url));
 const configPath = path.join(dir, '..', 'config', 'sources.config.json');
 
 describe('config/sources.config.json', () => {
-  it('é JSON válido com 12 a 15 fontes', () => {
+  it('é JSON válido com 12 a 16 fontes', () => {
     const doc = JSON.parse(readFileSync(configPath, 'utf8')) as {
       sources: Array<Record<string, unknown>>;
     };
     expect(doc.sources.length).toBeGreaterThanOrEqual(12);
-    expect(doc.sources.length).toBeLessThanOrEqual(15);
+    expect(doc.sources.length).toBeLessThanOrEqual(16);
   });
 
   it('toda fonte tem nome, tipo válido, intervalo e flag ativo', () => {
