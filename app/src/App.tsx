@@ -7,6 +7,7 @@ import { SearchPage } from './pages/SearchPage';
 import { FavoritesPage } from './pages/FavoritesPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { ClusterDetail } from './components/ClusterDetail';
+import { SponsorBanner } from './components/SponsorBanner';
 
 type Tab = 'feed' | 'trending' | 'search' | 'favorites' | 'settings';
 
@@ -93,13 +94,7 @@ export function App() {
         ) : (
           <>
             {tab === 'feed' ? (
-              <section className="hero" aria-label="Últimas do Gigante">
-                <img className="hero-logo" src="/logo.svg" alt="Vasco News — Portal independente" />
-                <h1 className="hero-title">
-                  Últimas do <span className="hero-gold">Gigante</span>
-                </h1>
-                <p className="hero-sub">Portal independente · não oficial</p>
-              </section>
+              <SponsorBanner />
             ) : (
               <h1 className="page-title">{TAB_TITLES[tab]}</h1>
             )}
