@@ -66,6 +66,34 @@ export class Cache {
     this.memory.set(key, { value, expiresAt: Date.now() + ttlSeconds * 1000 });
   }
 
+  /**
+   * Invalida as chaves com o prefixo (ex.: 'articles:' / 'videos:').
+   * Usado pela retirada imediata (POST /admin/takedowns): sem isso, o
+   * conteúdo retirado continuaria sendo servido do cache por até 60s
+   * (TTL das listas) — a despublicação tem que ser imediata, não "em
+   * até um minuto". Memória: apaga direto; Redis: SCAN + DEL em lotes.
+   * Best-effort: falhar aqui nunca derruba a retirada (o TTL cobre).
+   */
+  async deletePrefix(prefix: string): Promise<void> {
+    for (const key of [...this.memory.keys()]) {
+      if (key.startsWith(prefix)) this.memory.delete(key);
+    }
+    if (this.redis && this.redisAvailable) {
+      try {
+        const stream = this.redis.scanStream({ match: `${prefix}*`, count: 100 });
+        const keys: string[] = [];
+        for await (const batch of stream) {
+          keys.push(...(batch as string[]));
+        }
+        if (keys.length > 0) {
+          await this.redis.del(...keys);
+        }
+      } catch {
+        // cai para o TTL — a retirada já vale no banco
+      }
+    }
+  }
+
   backend(): 'redis' | 'memory' {
     return this.redis && this.redisAvailable ? 'redis' : 'memory';
   }

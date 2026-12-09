@@ -30,6 +30,7 @@ import { userAgent } from '../robots.js';
 import { truncateExcerpt } from './rss.js';
 import { normalizeTitle } from './dedup.js';
 import { retentionCutoff } from './retention.js';
+import { isVideoTakenDown } from './takedowns.js';
 import { youtubeFeedUrl, type YoutubeChannel } from './youtube-channels.js';
 
 export interface NormalizedVideo {
@@ -299,16 +300,30 @@ export async function hasSameTitleVideo(
  * Grava um vídeo (dedupe por video_id). Mesmo corte de retenção dos
  * artigos: published_at anterior ao corte nem entra (a retenção o
  * removeria na mesma rodada); published_at NULL nunca é cortado.
- * Dedup por título (re-upload): mesmo canal + mesmo título
- * normalizado dentro de 72h vira 'dup_title' (primeiro vence).
+ * Retirada ativa (política editorial, #21): vídeo retirado NÃO é
+ * reimportado ('taken_down'). Dedup por título (re-upload, #22):
+ * mesmo canal + mesmo título normalizado dentro de 72h vira
+ * 'dup_title' (primeiro vence). Ordem das guardas: too_old →
+ * taken_down → dup (mesmo video_id) → dup_title → INSERT (com a
+ * trava de takedown no próprio INSERT como rede de segurança).
  */
 export async function storeVideo(
   pool: pg.Pool,
   video: NormalizedVideo,
   cutoff: Date = retentionCutoff(30),
-): Promise<{ status: 'inserted' | 'dup' | 'too_old' | 'dup_title'; id?: string }> {
+): Promise<{ status: 'inserted' | 'dup' | 'too_old' | 'dup_title' | 'taken_down'; id?: string }> {
   if (video.publishedAt && video.publishedAt < cutoff) {
     return { status: 'too_old' };
+  }
+  // Retirada ativa (política editorial, #21): o vídeo retirado NÃO é
+  // reimportado — checada ANTES das guardas de dedup, para preservar
+  // a semântica da #21 (reenvio de vídeo retirado conta
+  // 'taken_down', não 'dup'). Mesma trava do storeArticle (run.ts):
+  // o WHERE NOT EXISTS do próprio INSERT é a rede de segurança final
+  // e a desambiguação do rowCount 0 depois (dup ou taken_down) cobre
+  // a corrida.
+  if (await isVideoTakenDown(pool, video.videoId)) {
+    return { status: 'taken_down' };
   }
   // Mesmo video_id já gravado: duplicata por URL ('dup') — antes da
   // guarda de título, porque o reenvio do MESMO vídeo não é re-upload:
@@ -326,7 +341,11 @@ export async function storeVideo(
       `INSERT INTO videos
          (video_id, channel_id, channel_slug, channel_name, title,
           description, thumbnail_url, url, published_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+       SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9
+        WHERE NOT EXISTS (
+          SELECT 1 FROM content_takedowns t
+           WHERE t.content_kind = 'video' AND t.content_ref = $1 AND t.status = 'active'
+        )
        ON CONFLICT (video_id) DO NOTHING
        RETURNING id`,
       [
@@ -347,6 +366,9 @@ export async function storeVideo(
     if ((err as { code?: string })?.code === '23505') return { status: 'dup' };
     throw err;
   }
-  if (inserted.rowCount === 0) return { status: 'dup' };
+  if (inserted.rowCount === 0) {
+    if (await isVideoTakenDown(pool, video.videoId)) return { status: 'taken_down' };
+    return { status: 'dup' };
+  }
   return { status: 'inserted', id: inserted.rows[0].id };
 }
