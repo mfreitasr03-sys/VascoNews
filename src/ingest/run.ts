@@ -171,8 +171,8 @@ export async function storeArticle(
     inserted = await ctx.pool.query<{ id: string }>(
       `INSERT INTO articles
          (source_id, external_id, url, url_hash, title, excerpt,
-          image_url, published_at, lang, title_norm, raw)
-       SELECT $1,$2,$3,$4::text,$5,$6,$7,$8,$9,$10,$11::jsonb
+          image_url, published_at, lang, title_norm, raw, original_author)
+       SELECT $1,$2,$3,$4::text,$5,$6,$7,$8,$9,$10,$11::jsonb,$12
         WHERE NOT EXISTS (
           SELECT 1 FROM content_takedowns t
            WHERE t.content_kind = 'article' AND t.content_ref = $4::text AND t.status = 'active'
@@ -191,6 +191,9 @@ export async function storeArticle(
         article.lang,
         normalizeTitle(article.title),
         JSON.stringify(article.raw),
+        // Autor original do RSS (regra 1 da republicação integral,
+        // art. 46, I, a); NULL quando não assinado — a exceção permite.
+        article.author ?? null,
       ],
     );
   } catch (err) {

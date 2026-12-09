@@ -11,6 +11,13 @@ export interface NormalizedArticle {
   imageUrl: string | null;
   publishedAt: Date | null;
   lang: string;
+  // Autor original da matéria (regra 1 da republicação integral,
+  // art. 46, I, a: menção do nome do autor, se assinado). Vem do RSS
+  // (dc:creator / author) quando o feed o traz; NULL quando não
+  // assinado — a exceção permite, e a atribuição da publicação
+  // (source + link) continua obrigatória. Gravado em
+  // articles.original_author pela ingestão (src/ingest/run.ts).
+  author: string | null;
   raw: Record<string, unknown>;
 }
 
@@ -24,6 +31,7 @@ const parser = new Parser({
       ['media:thumbnail', 'mediaThumbnail'],
       ['media:content', 'mediaContent'],
       ['content:encoded', 'contentEncoded'],
+      ['dc:creator', 'dcCreator'],
     ],
   },
 });
@@ -89,6 +97,17 @@ export function normalizeRssItem(
     : item.pubDate
       ? new Date(item.pubDate)
       : null;
+  // Autor: rss-parser já mapeia dc:creator -> creator e <author> ->
+  // author por padrão; o customField dcCreator é o reforço. Nomes
+  // vazios ou o literal "null" não são autor.
+  const rawAuthor =
+    (typeof item.creator === 'string' && item.creator) ||
+    (typeof item.author === 'string' && item.author) ||
+    (typeof item.dcCreator === 'string' && item.dcCreator) ||
+    '';
+  const cleanAuthor = rawAuthor.trim();
+  const author =
+    cleanAuthor && cleanAuthor.toLowerCase() !== 'null' ? cleanAuthor : null;
   return {
     externalId: typeof item.guid === 'string' ? item.guid : null,
     url: canonicalUrl(link),
@@ -98,6 +117,7 @@ export function normalizeRssItem(
     imageUrl: pickImage(item),
     publishedAt: publishedAt && !Number.isNaN(publishedAt.getTime()) ? publishedAt : null,
     lang: 'pt-BR',
+    author,
     raw: item as unknown as Record<string, unknown>,
   };
 }

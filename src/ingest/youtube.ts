@@ -58,6 +58,8 @@ export function normalizeYoutubeVideo(
     imageUrl: thumbnailUrl,
     publishedAt: publishedAt ? new Date(publishedAt) : null,
     lang: 'pt-BR',
+    // Vídeo do YouTube não tem autor de matéria: NULL.
+    author: null,
     raw: { platform: 'youtube', videoId },
   };
 }
