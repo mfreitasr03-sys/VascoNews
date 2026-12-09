@@ -954,3 +954,32 @@ original" (front, futuro, NÃO implementado aqui). Atenção: o link
 faz parte do crédito do art. 46, I, a (menção da publicação de onde
 foi transcrito) — ao remover, manter ao menos a menção textual de
 fonte e autor.
+
+## Bolão — etapa B0: fundação de dados (migration 011)
+
+Decisões D1–D6 de Marlon, 2026-12-09 (plano "Plano do Bolão — Vasco
+News"): login com Facebook (D1, conta a criar); fonte de resultados
+API-Football plano gratuito (D2); regras complementares + desempate
+aprovados (D3); Marlon paga a 1ª edição (D4); estreia no Campeonato
+Carioca, janeiro (D5); só maiores de 18 anos (D6). Pontuação: placar
+exato 10, vencedor certo + placar errado 3, goleador certo 5 (máx. 15
+por jogo); empate previsto com placar errado = 3.
+
+A B0 SÓ cria as tabelas (`db/migrations/011_bolao_fundacao.sql`,
+idempotente): `bolao_editions` (uma por campeonato por temporada;
+status draft/open/closed), `bolao_matches` (placar sempre os dois
+lados juntos ou NULL nos dois; home ≠ away; status
+scheduled/finished/cancelled), `bolao_match_players` (jogadores dos
+dois times por jogo; unique por jogo+jogador), `bolao_predictions`
+(um palpite por usuário por jogo; goleador opcional via
+`scorer_player_id` NULL; `locked_at` para o travamento no apito) e
+`bolao_scoring` (uma linha por palpite; total = soma dos três
+componentes). FKs com ON DELETE CASCADE (edição → jogos → jogadores /
+palpites → apuração) e ON DELETE SET NULL no goleador.
+
+Invariantes que o schema não expressa e ficam para a lógica (B3/B4):
+o goleador escolhido deve ser jogador do MESMO jogo (o FK só garante
+que ele existe); palpite só muda antes do apito; maioridade (D6) é
+verificada no cadastro (B1). O cálculo dos pontos é B4, não B0.
+Testes em `test/bolao-b0.test.ts` (7 testes: migration 2x, constraints,
+unique de palpite, soma da apuração, cascata).
