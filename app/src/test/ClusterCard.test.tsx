@@ -43,11 +43,11 @@ describe('ClusterCard', () => {
     expect(screen.getByText(/Vasco Notícias \+ 1 fonte/)).toBeInTheDocument();
   });
 
-  it('o link "Ler na fonte original" aponta para a URL do representante', () => {
+  it('o link "Ler na fonte" aponta para a URL do representante', () => {
     render(
       <ClusterCard cluster={cluster} isFavorite={false} onToggleFavorite={() => {}} onOpen={() => {}} />,
     );
-    const link = screen.getByRole('link', { name: 'Ler na fonte original' });
+    const link = screen.getByRole('link', { name: 'Ler na fonte' });
     expect(link).toHaveAttribute('href', 'https://exemplo.com/a1');
     expect(link).toHaveAttribute('target', '_blank');
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
