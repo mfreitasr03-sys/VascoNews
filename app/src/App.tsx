@@ -92,7 +92,17 @@ export function App() {
           <ClusterDetail cluster={selected} onClose={() => setSelected(null)} />
         ) : (
           <>
-            <h1 className="page-title">{TAB_TITLES[tab]}</h1>
+            {tab === 'feed' ? (
+              <section className="hero" aria-label="Últimas do Gigante">
+                <span className="hero-mark" aria-hidden="true">VN</span>
+                <h1 className="hero-title">
+                  Últimas do <span className="hero-gold">Gigante</span>
+                </h1>
+                <p className="hero-sub">Agregador independente · não oficial</p>
+              </section>
+            ) : (
+              <h1 className="page-title">{TAB_TITLES[tab]}</h1>
+            )}
             {tab === 'feed' && (
               <FeedPage
                 favoriteIds={favoriteIds}
