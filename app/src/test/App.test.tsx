@@ -56,6 +56,9 @@ describe('App', () => {
     expect(
       screen.getByRole('heading', { name: 'Últimas do Gigante' }),
     ).toBeInTheDocument();
+    // Os filtros vivem no menu do hambúrguer, ao lado do título.
+    expect(screen.getByRole('button', { name: 'Filtros' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Jogo' })).not.toBeInTheDocument();
     // Ordem: o espaço reservado vem antes do título do feed.
     const reserved = screen.getByText('Espaço reservado');
     const title = screen.getByRole('heading', { name: 'Últimas do Gigante' });
@@ -82,6 +85,9 @@ describe('App', () => {
       expect(screen.getByText(/Nenhum vídeo ainda/)).toBeInTheDocument();
     });
     expect(screen.getAllByText(/Projeto independente, sem vínculo oficial/).length).toBeGreaterThan(0);
+    // Os filtros dos vídeos também vivem no menu do hambúrguer.
+    expect(screen.getByRole('button', { name: 'Filtros' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Vasco TV' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Config/ }));
     expect(screen.getByRole('heading', { name: 'Configurações' })).toBeInTheDocument();

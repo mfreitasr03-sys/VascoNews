@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { VideosPage } from '../pages/VideosPage';
 import { sampleVideo } from './videos.test';
 
@@ -33,6 +33,18 @@ describe('VideosPage', () => {
     await waitFor(() => {
       expect(screen.getByText(/Nenhum vídeo ainda/)).toBeInTheDocument();
     });
+    // As tags vivem dentro do menu do hambúrguer, não soltas na página.
+    for (const label of [
+      'Canal do Pedrosa',
+      'Vasco TV',
+      'Fanático Vascaíno',
+      'Mario Coelho Vasco',
+    ]) {
+      expect(screen.queryByRole('button', { name: label })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByRole('button', { name: /Só ao vivo/ })).not.toBeInTheDocument();
+    // Abrir o menu mostra as tags.
+    fireEvent.click(screen.getByRole('button', { name: 'Filtros' }));
     for (const label of [
       'Canal do Pedrosa',
       'Vasco TV',
