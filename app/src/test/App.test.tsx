@@ -26,7 +26,7 @@ describe('App', () => {
     vi.unstubAllGlobals();
   });
 
-  it('a home não mostra cards: dois espaços de publicidade, linha discreta e botão do feed', async () => {
+  it('a home mostra a publicidade e as notícias logo abaixo, sem botão de ver feed', async () => {
     vi.stubGlobal('fetch', mockFetch());
     render(<App />);
     await waitFor(() => {
@@ -38,19 +38,26 @@ describe('App', () => {
     expect(screen.getAllByText('Publicidade')).toHaveLength(2);
     expect(screen.getByRole('link', { name: 'QUERO SER SÓCIO' })).toBeInTheDocument();
     expect(screen.getByText('Espaço reservado')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Ver feed completo' })).toBeInTheDocument();
-    // Sem cards na home: a lista vazia só aparece no feed completo.
+    // Sem botão/portão: o feed já está na home.
     expect(
-      screen.queryByText('Nenhuma notícia nesta categoria por enquanto.'),
+      screen.queryByRole('button', { name: 'Ver feed completo' }),
     ).not.toBeInTheDocument();
-    for (const label of ['Feed', 'Em alta', 'Buscar', 'Favoritos', 'Config']) {
-      expect(screen.getByRole('button', { name: new RegExp(label) })).toBeInTheDocument();
-    }
-    // Abre o feed completo: a lista (vazia) aparece, intacta.
-    fireEvent.click(screen.getByRole('button', { name: 'Ver feed completo' }));
+    // A lista (vazia) aparece direto na home, abaixo do espaço reservado.
     await waitFor(() => {
       expect(screen.getByText('Nenhuma notícia nesta categoria por enquanto.')).toBeInTheDocument();
     });
+    expect(
+      screen.getByRole('heading', { name: 'Últimas do Gigante' }),
+    ).toBeInTheDocument();
+    // Ordem: o espaço reservado vem antes do título do feed.
+    const reserved = screen.getByText('Espaço reservado');
+    const title = screen.getByRole('heading', { name: 'Últimas do Gigante' });
+    expect(
+      reserved.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    for (const label of ['Feed', 'Em alta', 'Buscar', 'Favoritos', 'Config']) {
+      expect(screen.getByRole('button', { name: new RegExp(label) })).toBeInTheDocument();
+    }
   });
 
   it('navega para "Em alta" e "Config" e o disclaimer continua visível', async () => {
