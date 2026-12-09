@@ -832,19 +832,12 @@ select:focus-visible {
   }
 }
 
-/* Home sem cards (3.6e): a aba Feed vira vitrine de publicidade + entrada
-   para o feed completo. Os cards e o texto de fim de feed ficam só no
-   feed completo; na home, dois espaços de publicidade, o botão e uma
-   linha discreta de aviso. */
+/* Home sem cards (3.6e): a aba Feed vira vitrine de publicidade seguida
+   da lista completa de notícias, numa única rolagem. Na home, dois
+   espaços de publicidade e uma linha discreta de aviso; abaixo, o feed. */
 .home-view {
   display: flex;
   flex-direction: column;
-}
-
-.home-feed-cta {
-  display: flex;
-  width: calc(100% - 8px);
-  margin: 0 4px 12px;
 }
 
 .disclaimer-line {
