@@ -137,6 +137,9 @@ export function FeedPage({ favoriteIds, onToggleFavorite, onOpen }: Props) {
       onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
     >
+      <h2 className="feed-title">
+        Últimas do <span className="feed-title-accent">Gigante</span>
+      </h2>
       <div className="filters" role="group" aria-label="Filtrar por categoria">
         <button
           type="button"
