@@ -7,6 +7,7 @@ import { SearchPage } from './pages/SearchPage';
 import { FavoritesPage } from './pages/FavoritesPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { ClusterDetail } from './components/ClusterDetail';
+import { SponsorBanner } from './components/SponsorBanner';
 
 type Tab = 'feed' | 'trending' | 'search' | 'favorites' | 'settings';
 
@@ -65,7 +66,9 @@ export function App() {
     <div className="app">
       <header className="app-header">
         <div className="brand">
-          <span className="brand-mark" aria-hidden="true">VN</span>
+          <span className="brand-mark" aria-hidden="true">
+            VN
+          </span>
           <div>
             <h1 className="brand-name">Vasco News</h1>
             <p className="brand-sub">Agregador independente · não oficial</p>
@@ -93,13 +96,7 @@ export function App() {
         ) : (
           <>
             {tab === 'feed' ? (
-              <section className="hero" aria-label="Últimas do Gigante">
-                <span className="hero-mark" aria-hidden="true">VN</span>
-                <h1 className="hero-title">
-                  Últimas do <span className="hero-gold">Gigante</span>
-                </h1>
-                <p className="hero-sub">Agregador independente · não oficial</p>
-              </section>
+              <SponsorBanner />
             ) : (
               <h1 className="page-title">{TAB_TITLES[tab]}</h1>
             )}
@@ -136,7 +133,9 @@ export function App() {
               setTab(t.id);
             }}
           >
-            <span className="tab-icon" aria-hidden="true">{t.icon}</span>
+            <span className="tab-icon" aria-hidden="true">
+              {t.icon}
+            </span>
             <span className="tab-label">{t.label}</span>
           </button>
         ))}
