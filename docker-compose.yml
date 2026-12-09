@@ -3,7 +3,7 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: vasco
-      POSTGRES_PASSWORD: vasco
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-CHANGE_ME}
       POSTGRES_DB: vasco_news
     ports:
       - "5432:5432"
@@ -28,7 +28,7 @@ services:
   app:
     build: .
     environment:
-      DATABASE_URL: postgres://vasco:vasco@postgres:5432/vasco_news
+      DATABASE_URL: postgres://vasco:${POSTGRES_PASSWORD:-CHANGE_ME}@postgres:5432/vasco_news
       REDIS_URL: redis://redis:6379
       PORT: "3000"
       YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
@@ -45,7 +45,7 @@ services:
   worker:
     build: .
     environment:
-      DATABASE_URL: postgres://vasco:vasco@postgres:5432/vasco_news
+      DATABASE_URL: postgres://vasco:${POSTGRES_PASSWORD:-CHANGE_ME}@postgres:5432/vasco_news
       REDIS_URL: redis://redis:6379
       YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
       INGEST_INTERVAL_MINUTES: "10"

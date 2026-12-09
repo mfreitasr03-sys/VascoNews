@@ -35,7 +35,7 @@ Vasco da Gama em um único feed rápido e limpo.
 ## Etapa 2 — Inteligência
 
 Verificação completa em [`ETAPA2-VERIFICACAO.md`](ETAPA2-VERIFICACAO.md)
-(logs em `ETAPA2-LOGS/`). Resumo:
+(logs da época removidos do repositório na limpeza). Resumo:
 
 - **Relevância Vasco 0–100** por regras baratas com palavras-chave
   configuráveis (`config/relevance.json`: `vasco`, São Januário, nomes de
@@ -81,7 +81,7 @@ Verificação completa em [`ETAPA2-VERIFICACAO.md`](ETAPA2-VERIFICACAO.md)
 ## Etapa 3 — App (PWA)
 
 Verificação completa em [`ETAPA3-VERIFICACAO.md`](ETAPA3-VERIFICACAO.md)
-(logs em `ETAPA3-LOGS/`). App em `app/` (React + Vite + TypeScript,
+(logs da época removidos do repositório na limpeza). App em `app/` (React + Vite + TypeScript,
 mobile-first). Resumo:
 
 - **Telas:** Feed (clusters do `GET /feed`, filtro por categoria, scroll
@@ -124,7 +124,7 @@ nenhum cartão foi colocado. O que ainda não foi validado: `docker build` /
 `docker compose up` (sem Docker nesta VM), nenhum deploy real, LLM real
 (sem `ANTHROPIC_API_KEY`), Lighthouse contra URL publicada, 4G real e
 celular Samsung real. Preparação registrada em
-`ETAPA3-5-PREPARACAO.md` (logs em `ETAPA3-5-LOGS/`).
+`ETAPA3-5-PREPARACAO.md` (logs da época removidos do repositório na limpeza).
 
 **Backend (Etapa 3.5):** `POST /ingest` (alias `/api/ingest`) dispara uma
 rodada de ingestão, autenticada por token (`INGEST_TOKEN`, via
@@ -169,7 +169,7 @@ Decisões detalhadas em [`docs/DECISOES.md`](docs/DECISOES.md).
 ## Etapa 1.5 — Fechamento da fundação
 
 Verificação completa em [`ETAPA1-5-VERIFICACAO.md`](ETAPA1-5-VERIFICACAO.md)
-(logs em `ETAPA1-5-LOGS/`). Resumo: push da branch `etapa-1-fundacao` e PR
+(logs da época removidos do repositório na limpeza). Resumo: push da branch `etapa-1-fundacao` e PR
 aberto no GitHub; **PostgreSQL 16 real validado** (migrate, seed, 2 ingestões
 gravando no banco); **prova de dedup: 0 → 316 → 319 artigos** (os +3 são
 novos de verdade; 2ª rodada com 348 dup_url e 0 erros); 2 correções — C1

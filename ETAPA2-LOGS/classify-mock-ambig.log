@@ -1,9 +1,0 @@
-
-> vasco-news@0.1.0 classify
-> tsx src/intelligence/run.ts --llm mock
-
-{"ts":"2026-12-08T14:13:14.471Z","level":"info","msg":"etapa2_start","llm":"mock","args":{"limit":0,"force":false,"llmMode":"mock","clusterOnly":false,"noCluster":false}}
-{"ts":"2026-12-08T14:13:14.585Z","level":"info","msg":"classify_start","total":319,"todo":1,"skipped":318,"llm":"mock"}
-{"ts":"2026-12-08T14:13:14.605Z","level":"info","msg":"classify_done","classified":1,"ambiguous":1,"llmCalls":1,"llmFallbacks":0,"skipped":318,"spentUsd":0}
-{"ts":"2026-12-08T14:13:15.355Z","level":"info","msg":"cluster_computed","articles":319,"clusters":302,"multi":14}
-{"ts":"2026-12-08T14:13:15.865Z","level":"info","msg":"cluster_done","clusters":302,"articles":319,"multi":14}
