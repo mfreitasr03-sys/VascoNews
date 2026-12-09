@@ -6,6 +6,7 @@ import { VideoCard } from '../components/VideoCard';
 import { VideoPlayer } from '../components/VideoPlayer';
 import { SkeletonList } from '../components/Skeleton';
 import { Disclaimer } from '../components/Disclaimer';
+import { FilterMenu } from '../components/FilterMenu';
 
 // Aba Vídeos (Etapa 3.7, front): GET /videos do backend (PR #16) com
 // filtros por canal, categoria e ao vivo, paginado por cursor (mesmo
@@ -113,70 +114,84 @@ export function VideosPage() {
 
   const hasFilters = channel !== null || category !== null || liveOnly;
 
+  // Indicação compacta do filtro ativo no botão do menu.
+  const activeParts: string[] = [];
+  const activeChannel = VIDEO_CHANNELS.find((c) => c.slug === channel);
+  if (activeChannel) activeParts.push(activeChannel.name);
+  if (category) activeParts.push(categoryLabel(category));
+  if (liveOnly) activeParts.push('Ao vivo');
+  const activeSummary = activeParts.length > 0 ? activeParts.join(' · ') : 'Todos';
+
   return (
     <div>
-      <h2 className="feed-title">
-        Vídeos do <span className="feed-title-accent">Gigante</span>
-      </h2>
+      <div className="section-header">
+        <h2 className="feed-title">
+          Vídeos do <span className="feed-title-accent">Gigante</span>
+        </h2>
+        <FilterMenu label="Filtros" activeLabel={activeSummary}>
+          <p className="filter-menu-group-label">Canal</p>
+          <div className="filters" role="group" aria-label="Filtrar por canal">
+            <button
+              type="button"
+              className={`chip chip-filter ${channel === null ? 'active' : ''}`}
+              aria-pressed={channel === null}
+              onClick={() => setChannel(null)}
+            >
+              Todos os canais
+            </button>
+            {VIDEO_CHANNELS.map((c) => (
+              <button
+                key={c.slug}
+                type="button"
+                className={`chip chip-filter ${channel === c.slug ? 'active' : ''}`}
+                aria-pressed={channel === c.slug}
+                onClick={() => setChannel(c.slug)}
+              >
+                {c.name}
+              </button>
+            ))}
+          </div>
+          <p className="filter-menu-group-label">Categoria</p>
+          <div className="filters" role="group" aria-label="Filtrar por categoria">
+            <button
+              type="button"
+              className={`chip chip-filter ${category === null ? 'active' : ''}`}
+              aria-pressed={category === null}
+              onClick={() => setCategory(null)}
+            >
+              Todas
+            </button>
+            {categories.map((c) => (
+              <button
+                key={c.slug}
+                type="button"
+                className={`chip chip-filter ${category === c.slug ? 'active' : ''}`}
+                aria-pressed={category === c.slug}
+                onClick={() => setCategory(c.slug)}
+              >
+                {categoryLabel(c.slug)}
+              </button>
+            ))}
+          </div>
+          <p className="filter-menu-group-label">Ao vivo</p>
+          <div className="filters" role="group" aria-label="Filtrar ao vivo">
+            <button
+              type="button"
+              className={`chip chip-filter ${liveOnly ? 'active' : ''}`}
+              aria-pressed={liveOnly}
+              onClick={() => setLiveOnly((v) => !v)}
+            >
+              ● Só ao vivo
+            </button>
+          </div>
+        </FilterMenu>
+      </div>
       <p className="page-note">
         Vídeos dos canais do Vasco no YouTube — só o player oficial e o link
         original. Nada é baixado nem hospedado aqui.
       </p>
 
       {selected && <VideoPlayer video={selected} onClose={() => setSelected(null)} />}
-
-      <div className="filters" role="group" aria-label="Filtrar por canal">
-        <button
-          type="button"
-          className={`chip chip-filter ${channel === null ? 'active' : ''}`}
-          aria-pressed={channel === null}
-          onClick={() => setChannel(null)}
-        >
-          Todos os canais
-        </button>
-        {VIDEO_CHANNELS.map((c) => (
-          <button
-            key={c.slug}
-            type="button"
-            className={`chip chip-filter ${channel === c.slug ? 'active' : ''}`}
-            aria-pressed={channel === c.slug}
-            onClick={() => setChannel(c.slug)}
-          >
-            {c.name}
-          </button>
-        ))}
-      </div>
-      <div className="filters" role="group" aria-label="Filtrar por categoria">
-        <button
-          type="button"
-          className={`chip chip-filter ${category === null ? 'active' : ''}`}
-          aria-pressed={category === null}
-          onClick={() => setCategory(null)}
-        >
-          Todas
-        </button>
-        {categories.map((c) => (
-          <button
-            key={c.slug}
-            type="button"
-            className={`chip chip-filter ${category === c.slug ? 'active' : ''}`}
-            aria-pressed={category === c.slug}
-            onClick={() => setCategory(c.slug)}
-          >
-            {categoryLabel(c.slug)}
-          </button>
-        ))}
-      </div>
-      <div className="filters" role="group" aria-label="Filtrar ao vivo">
-        <button
-          type="button"
-          className={`chip chip-filter ${liveOnly ? 'active' : ''}`}
-          aria-pressed={liveOnly}
-          onClick={() => setLiveOnly((v) => !v)}
-        >
-          ● Só ao vivo
-        </button>
-      </div>
 
       <Disclaimer />
 
