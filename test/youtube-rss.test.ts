@@ -143,13 +143,16 @@ describe('isRetryableFeedError', () => {
 describe('storeVideo (pool falso)', () => {
   function makePool() {
     const queries: Array<{ sql: string; params: unknown[] }> = [];
-    let calls = 0;
+    let inserts = 0;
     const pool = {
       query: async (sql: string, params: unknown[] = []) => {
         queries.push({ sql, params });
-        calls++;
+        // storeVideo faz 2 SELECTs antes do INSERT (video_id, depois a
+        // guarda de título): sem vídeo prévio, os dois voltam vazios.
+        if (sql.trimStart().startsWith('SELECT')) return { rowCount: 0, rows: [] };
         // 1ª inserção ok, 2ª é duplicata (ON CONFLICT DO NOTHING).
-        if (calls === 1) return { rowCount: 1, rows: [{ id: 'vid-1' }] };
+        inserts++;
+        if (inserts === 1) return { rowCount: 1, rows: [{ id: 'vid-1' }] };
         return { rowCount: 0, rows: [] };
       },
     };
@@ -194,7 +197,9 @@ describe('storeVideo (pool falso)', () => {
 
   it('erro 23505 (corrida) vira dup, não exceção', async () => {
     const pool = {
-      query: async () => {
+      query: async (sql: string) => {
+        // Os SELECTs da guarda voltam vazios; só o INSERT viola a UNIQUE.
+        if (sql.trimStart().startsWith('SELECT')) return { rowCount: 0, rows: [] };
         const err = new Error('duplicate key') as Error & { code: string };
         err.code = '23505';
         throw err;
@@ -202,5 +207,23 @@ describe('storeVideo (pool falso)', () => {
     };
     const res = await storeVideo(pool as never, video, new Date(Date.now() - 60_000));
     expect(res.status).toBe('dup');
+  });
+
+  it('mesmo título no mesmo canal dentro de 72h vira dup_title sem INSERT', async () => {
+    const queries: string[] = [];
+    const pool = {
+      query: async (sql: string) => {
+        queries.push(sql);
+        if (sql.includes('WHERE video_id')) return { rowCount: 0, rows: [] };
+        // Guarda de título: já existe o vídeo com o mesmo título.
+        return {
+          rowCount: 1,
+          rows: [{ title: 'Vasco vence o clássico', published_at: new Date() }],
+        };
+      },
+    };
+    const res = await storeVideo(pool as never, video, new Date(Date.now() - 60_000));
+    expect(res.status).toBe('dup_title');
+    expect(queries.some((q) => q.trimStart().startsWith('INSERT'))).toBe(false);
   });
 });
