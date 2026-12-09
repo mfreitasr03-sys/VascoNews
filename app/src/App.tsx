@@ -65,10 +65,10 @@ export function App() {
     <div className="app">
       <header className="app-header">
         <div className="brand">
-          <span className="brand-mark" aria-hidden="true">VN</span>
+          <img className="brand-mark-img" src="/icon.svg" alt="" aria-hidden="true" />
           <div>
             <h1 className="brand-name">Vasco News</h1>
-            <p className="brand-sub">Agregador independente · não oficial</p>
+            <p className="brand-sub">Portal independente · não oficial</p>
           </div>
         </div>
         <button
@@ -94,11 +94,11 @@ export function App() {
           <>
             {tab === 'feed' ? (
               <section className="hero" aria-label="Últimas do Gigante">
-                <span className="hero-mark" aria-hidden="true">VN</span>
+                <img className="hero-logo" src="/logo.svg" alt="Vasco News — Portal independente" />
                 <h1 className="hero-title">
                   Últimas do <span className="hero-gold">Gigante</span>
                 </h1>
-                <p className="hero-sub">Agregador independente · não oficial</p>
+                <p className="hero-sub">Portal independente · não oficial</p>
               </section>
             ) : (
               <h1 className="page-title">{TAB_TITLES[tab]}</h1>

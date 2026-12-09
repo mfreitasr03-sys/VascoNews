@@ -76,8 +76,9 @@ export function SettingsPage({
 
       <section className="settings-section" aria-labelledby="sobre-titulo">
         <h2 id="sobre-titulo">Sobre</h2>
+        <img className="about-logo" src="/logo.svg" alt="Vasco News — Portal independente" />
         <p className="page-note">
-          Vasco News — agregador independente de notícias sobre o Vasco da
+          Vasco News — portal independente de notícias sobre o Vasco da
           Gama. Não é oficial e não tem vínculo com o clube. Mostramos apenas
           título, trecho curto e link para a fonte original; nunca o texto
           completo. Versão 0.1.0 (Etapa 3).
