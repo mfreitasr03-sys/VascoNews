@@ -29,6 +29,7 @@ import type pg from 'pg';
 import { userAgent } from '../robots.js';
 import { truncateExcerpt } from './rss.js';
 import { retentionCutoff } from './retention.js';
+import { isVideoTakenDown } from './takedowns.js';
 import { youtubeFeedUrl, type YoutubeChannel } from './youtube-channels.js';
 
 export interface NormalizedVideo {
@@ -207,17 +208,25 @@ export async function storeVideo(
   pool: pg.Pool,
   video: NormalizedVideo,
   cutoff: Date = retentionCutoff(30),
-): Promise<{ status: 'inserted' | 'dup' | 'too_old'; id?: string }> {
+): Promise<{ status: 'inserted' | 'dup' | 'too_old' | 'taken_down'; id?: string }> {
   if (video.publishedAt && video.publishedAt < cutoff) {
     return { status: 'too_old' };
   }
+  // Retirada ativa (política editorial): o vídeo retirado NÃO é
+  // reimportado. Mesma trava do storeArticle (run.ts): o WHERE NOT
+  // EXISTS do próprio INSERT (sem round-trip extra) e a desambiguação
+  // do rowCount 0 depois (dup ou taken_down).
   let inserted;
   try {
     inserted = await pool.query<{ id: string }>(
       `INSERT INTO videos
          (video_id, channel_id, channel_slug, channel_name, title,
           description, thumbnail_url, url, published_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+       SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9
+        WHERE NOT EXISTS (
+          SELECT 1 FROM content_takedowns t
+           WHERE t.content_kind = 'video' AND t.content_ref = $1 AND t.status = 'active'
+        )
        ON CONFLICT (video_id) DO NOTHING
        RETURNING id`,
       [
@@ -238,6 +247,9 @@ export async function storeVideo(
     if ((err as { code?: string })?.code === '23505') return { status: 'dup' };
     throw err;
   }
-  if (inserted.rowCount === 0) return { status: 'dup' };
+  if (inserted.rowCount === 0) {
+    if (await isVideoTakenDown(pool, video.videoId)) return { status: 'taken_down' };
+    return { status: 'dup' };
+  }
   return { status: 'inserted', id: inserted.rows[0].id };
 }
