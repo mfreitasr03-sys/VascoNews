@@ -1,0 +1,42 @@
+/* Matéria completa (Etapa 3.8): texto integral no estilo netvasco — byline,
+   corpo com parágrafos e crédito da fonte. Reusa as variáveis de tema e o
+   vermelho existentes; sem cor nova. */
+
+.article-full-byline {
+  margin: 0 0 10px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.article-full-body {
+  margin: 0 0 12px;
+}
+
+.article-full-body p {
+  margin: 0 0 12px;
+  font-size: 16px;
+  line-height: 1.65;
+}
+
+.article-full-body p:last-child {
+  margin-bottom: 0;
+}
+
+.article-full-source {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.article-full-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.article-full-note {
+  margin: 8px 0 10px;
+  font-size: 13.5px;
+  color: var(--muted);
+}
