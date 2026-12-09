@@ -28,6 +28,7 @@ import Parser from 'rss-parser';
 import type pg from 'pg';
 import { userAgent } from '../robots.js';
 import { truncateExcerpt } from './rss.js';
+import { normalizeTitle } from './dedup.js';
 import { retentionCutoff } from './retention.js';
 import { youtubeFeedUrl, type YoutubeChannel } from './youtube-channels.js';
 
@@ -199,17 +200,125 @@ export async function fetchYoutubeChannelRss(
 }
 
 /**
+ * Dedup por título de vídeo (re-upload): mesmo canal + mesmo título
+ * normalizado dentro da janela. Observado de verdade em 2026-12-09:
+ * o Canal do Pedrosa publicou "A CONSTRUÇÃO DO VASCO PARA 2027"
+ * duas vezes com 17 min de diferença, com video_ids diferentes
+ * (V2czhcK7pZo às 03:10:44Z e 7aILLqsxpjQ às 03:27:54Z) — o dedup
+ * por video_id (UNIQUE) não pega re-upload, e o /videos mostrava o
+ * mesmo título duas vezes seguidas. A janela é a mesma do clustering
+ * de artigos (72h, config/clustering.json): mesmo título exato no
+ * mesmo canal, num intervalo curto, é o mesmo vídeo republicado — não
+ * um vídeo novo (um título idêntico reutilizado meses depois, ex. uma
+ * série semanal, continua entrando). Regra: PRIMEIRO VENCE — o segundo
+ * é pulado (dup_title) e o primeiro fica; a migration 008 aplica a
+ * mesma regra aos duplicados já existentes (apaga o mais novo).
+ * Comparação por título EXATO normalizado (não Jaccard): dois vídeos
+ * com títulos parecidos mas diferentes são vídeos diferentes.
+ */
+export const VIDEO_TITLE_DEDUP_WINDOW_HOURS = 72;
+export const VIDEO_TITLE_DEDUP_WINDOW_MS =
+  VIDEO_TITLE_DEDUP_WINDOW_HOURS * 3600 * 1000;
+
+/**
+ * True quando dois vídeos têm o mesmo título normalizado e as datas
+ * dentro da janela de dedup (ou as duas sem data: sem published_at não
+ * há como provar que são republicação — só contam como duplicados se
+ * os dois forem sem data). Um dos dois sem data e o outro com data:
+ * nunca é duplicado (a janela não pode ser verificada).
+ */
+export function isSameTitleWithinWindow(
+  aTitle: string,
+  aPublishedAt: Date | null,
+  bTitle: string,
+  bPublishedAt: Date | null,
+): boolean {
+  const na = normalizeTitle(aTitle);
+  const nb = normalizeTitle(bTitle);
+  if (!na || na !== nb) return false;
+  if (!aPublishedAt && !bPublishedAt) return true;
+  if (!aPublishedAt || !bPublishedAt) return false;
+  return (
+    Math.abs(aPublishedAt.getTime() - bPublishedAt.getTime()) <=
+    VIDEO_TITLE_DEDUP_WINDOW_MS
+  );
+}
+
+/**
+ * True quando já existe, no mesmo canal, um vídeo com o mesmo título
+ * normalizado dentro da janela de 72h (ou os dois sem data). A busca
+ * é por canal + janela de datas no SQL e a comparação do título é em
+ * JS (mesmo padrão de findSimilarInWindow em run.ts: o SQL não tem a
+ * normalização do normalizeTitle). O volume por canal é minúsculo
+ * (o feed traz no máximo 15 vídeos), então o lote de candidatos é
+ * pequeno. Concorrência: o loop por canal é sequencial dentro da
+ * rodada e as rodadas são serializadas pelo lease da ingestão, então
+ * dois re-uploads do mesmo feed não passam juntos pela guarda.
+ */
+export async function hasSameTitleVideo(
+  pool: pg.Pool,
+  video: NormalizedVideo,
+): Promise<boolean> {
+  const titleNorm = normalizeTitle(video.title);
+  if (!titleNorm) return false;
+  let rows: Array<{ title: string; published_at: Date | null }>;
+  if (video.publishedAt) {
+    const from = new Date(video.publishedAt.getTime() - VIDEO_TITLE_DEDUP_WINDOW_MS);
+    const to = new Date(video.publishedAt.getTime() + VIDEO_TITLE_DEDUP_WINDOW_MS);
+    const res = await pool.query<{ title: string; published_at: Date | null }>(
+      `SELECT title, published_at FROM videos
+        WHERE channel_slug = $1 AND published_at >= $2 AND published_at <= $3`,
+      [video.channelSlug, from, to],
+    );
+    rows = res.rows;
+  } else {
+    const res = await pool.query<{ title: string; published_at: Date | null }>(
+      `SELECT title, published_at FROM videos
+        WHERE channel_slug = $1 AND published_at IS NULL`,
+      [video.channelSlug],
+    );
+    rows = res.rows;
+  }
+  return rows.some(
+    (r) =>
+      typeof r.title === 'string' &&
+      isSameTitleWithinWindow(
+        video.title,
+        video.publishedAt,
+        r.title,
+        r.published_at instanceof Date
+          ? r.published_at
+          : r.published_at
+            ? new Date(r.published_at)
+            : null,
+      ),
+  );
+}
+
+/**
  * Grava um vídeo (dedupe por video_id). Mesmo corte de retenção dos
  * artigos: published_at anterior ao corte nem entra (a retenção o
  * removeria na mesma rodada); published_at NULL nunca é cortado.
+ * Dedup por título (re-upload): mesmo canal + mesmo título
+ * normalizado dentro de 72h vira 'dup_title' (primeiro vence).
  */
 export async function storeVideo(
   pool: pg.Pool,
   video: NormalizedVideo,
   cutoff: Date = retentionCutoff(30),
-): Promise<{ status: 'inserted' | 'dup' | 'too_old'; id?: string }> {
+): Promise<{ status: 'inserted' | 'dup' | 'too_old' | 'dup_title'; id?: string }> {
   if (video.publishedAt && video.publishedAt < cutoff) {
     return { status: 'too_old' };
+  }
+  // Mesmo video_id já gravado: duplicata por URL ('dup') — antes da
+  // guarda de título, porque o reenvio do MESMO vídeo não é re-upload:
+  // é o mesmo vídeo, e o precedente (test/videos.test.ts) espera 'dup'.
+  const sameId = await pool.query('SELECT 1 FROM videos WHERE video_id = $1', [
+    video.videoId,
+  ]);
+  if ((sameId.rowCount ?? 0) > 0) return { status: 'dup' };
+  if (await hasSameTitleVideo(pool, video)) {
+    return { status: 'dup_title' };
   }
   let inserted;
   try {

@@ -708,3 +708,51 @@ agrupamento (um artigo pertence a no máximo 1 cluster na Etapa 1).
   próprio try/catch — best-effort preservado: a falha de uma vira
   `null` sem derrubar as demais; só a consulta de sources continua
   propagando o erro, como antes.
+
+# Decisões — dedup de vídeos por título (re-upload)
+
+- **Problema (observado de verdade em produção em 2026-12-09)**: o
+  vídeo "A CONSTRUÇÃO DO VASCO PARA 2027" aparecia duas vezes seguidas
+  na aba Vídeos. Não era o mesmo registro duplicado nem bug de
+  exibição: eram DOIS vídeos distintos do Canal do Pedrosa, com
+  `video_id` diferentes — `V2czhcK7pZo` (08/12 03:10:44Z) e
+  `7aILLqsxpjQ` (08/12 03:27:54Z), mesmo título e descrição, 17 min de
+  diferença: re-upload do canal. O dedup por `video_id` (UNIQUE,
+  migration 006) não pega re-upload, e não existia nenhum check por
+  título no caminho de vídeos — por isso `duplicatesTitle` ficava
+  sempre 0 nas fontes `youtube-rss` (o contador existia no resumo,
+  mas só o caminho de artigos o incrementava, e só no dry-run).
+- **Regra — primeiro vence, janela de 72h**: mesmo canal + mesmo
+  título normalizado (`normalizeTitle`, `src/ingest/dedup.ts`:
+  minúsculas, sem acento/pontuação, espaços únicos) com `published_at`
+  dentro de 72h é o mesmo vídeo republicado — o segundo é pulado como
+  `dup_title` e o primeiro fica. A janela é a mesma do clustering de
+  artigos: um título idêntico reutilizado depois de 72h (ex. uma série
+  semanal) continua entrando. A comparação é por título EXATO
+  normalizado, não por Jaccard — títulos parecidos mas diferentes são
+  vídeos diferentes. Sem data nos dois: duplicado; um com data e outro
+  sem: entra (a janela não pode ser verificada).
+- **Guarda na ingestão** (`storeVideo`, `src/ingest/youtube-rss.ts`):
+  antes do INSERT, checa o `video_id` (reenvio do MESMO vídeo continua
+  `dup`, precedente de `test/videos.test.ts`) e depois o título na
+  janela — busca por canal + janela de datas no SQL e comparação do
+  título em JS (mesmo padrão de `findSimilarInWindow` em `run.ts`).
+  O loop por canal é sequencial e as rodadas são serializadas pelo
+  lease, então dois re-uploads do mesmo feed não passam juntos pela
+  guarda. O contador `duplicatesTitle` passa a ser incrementado no
+  caminho real e no dry-run (`ingestYoutubeChannel`, `src/ingest/run.ts`).
+- **Limpeza única (migration 008)**: apaga o MAIS NOVO de cada par
+  (canal, título normalizado) dentro de 72h e mantém o MAIS ANTIGO —
+  a mesma regra da guarda. A normalização em SQL espelha o
+  `normalizeTitle` (translate cobre os acentos do português); não é
+  idêntica byte a byte ao NFD do JS para caracteres raros fora do
+  português, mas para os títulos reais é equivalente. Idempotente: a
+  2ª aplicação não encontra mais pares e não apaga nada. Os scores do
+  vídeo apagado vão junto (`video_scores` ON DELETE CASCADE); o
+  sobrevivente mantém os próprios. A 008 NÃO depende da 007 (PR #21,
+  ainda aberta quando a 008 foi criada): mexe só na tabela `videos`.
+- **Limite conhecido**: a guarda não é atômica — duas rodadas paralelas
+  poderiam inserir o mesmo re-upload ao mesmo tempo. Na prática não
+  acontece: o lease da ingestão serializa as rodadas e o loop por
+  canal é sequencial. Se um dia houver ingestão paralela por canal, a
+  guarda precisaria de trava (ex. advisory lock por canal).

@@ -27,6 +27,7 @@ import {
 } from './youtube-channels.js';
 import {
   fetchYoutubeChannelRss,
+  isSameTitleWithinWindow,
   storeVideo,
 } from './youtube-rss.js';
 import { normalizeTitle, isDuplicateTitle } from './dedup.js';
@@ -464,8 +465,10 @@ export async function ingestYoutubeChannel(
     const videos = await fetchYoutubeChannelRss(channel, opts.maxExcerptChars);
     stats.fetched = videos.length;
     if (opts.dryRun || !ctx) {
-      // Dedup em memória por video_id (o mesmo critério do banco).
+      // Dedup em memória por video_id (o mesmo critério do banco) e por
+      // título (re-upload: mesma regra da guarda de storeVideo).
       const seen = new Set<string>();
+      const seenTitles: Array<{ title: string; publishedAt: Date | null }> = [];
       for (const v of videos) {
         if (v.publishedAt && v.publishedAt < opts.retentionCutoff) {
           stats.skippedTooOld++;
@@ -476,6 +479,15 @@ export async function ingestYoutubeChannel(
           continue;
         }
         seen.add(v.videoId);
+        if (
+          seenTitles.some((s) =>
+            isSameTitleWithinWindow(v.title, v.publishedAt, s.title, s.publishedAt),
+          )
+        ) {
+          stats.duplicatesTitle++;
+          continue;
+        }
+        seenTitles.push({ title: v.title, publishedAt: v.publishedAt });
         stats.inserted++;
         dryRunSample.push({
           title: v.title,
@@ -490,6 +502,7 @@ export async function ingestYoutubeChannel(
       for (const video of videos) {
         const res = await storeVideo(ctx.pool, video, ctx.retentionCutoff);
         if (res.status === 'dup') stats.duplicatesUrl++;
+        else if (res.status === 'dup_title') stats.duplicatesTitle++;
         else if (res.status === 'too_old') stats.skippedTooOld++;
         else stats.inserted++;
       }
