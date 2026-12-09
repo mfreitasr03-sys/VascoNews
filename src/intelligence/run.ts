@@ -37,11 +37,23 @@ import {
   getCached,
   putCached,
   spentTodayUsd,
-  upsertScore,
-  replaceArticleCategories,
-  getExistingScore,
+  upsertScores,
+  replaceArticleCategoriesBatch,
+  getExistingScores,
+  getCachedMany,
   type ScoreRow,
 } from './store.js';
+
+/** Tamanho dos lotes de gravação da classificação (PR E): 50–100. */
+export const CLASSIFY_WRITE_BATCH_SIZE = 50;
+
+/** Progresso da classificação, para o backfill expor em /ingestion/status. */
+export interface ClassifyProgress {
+  total: number;
+  processed: number;
+  classified: number;
+  skipped: number;
+}
 
 function log(event: Record<string, unknown>): void {
   console.log(JSON.stringify({ ts: new Date().toISOString(), ...event }));
@@ -110,19 +122,26 @@ async function classifyAll(
   llmMode: string,
   limit: number,
   force: boolean,
-): Promise<{ classified: number; ambiguous: number; llmCalls: number; llmFallbacks: number; skipped: number; spentUsd: number; needsReview: number }> {
+  opts?: { onProgress?: (progress: ClassifyProgress) => void },
+): Promise<{ total: number; classified: number; ambiguous: number; llmCalls: number; llmFallbacks: number; skipped: number; spentUsd: number; needsReview: number }> {
   const { rows } = await pool.query<ArticleRow>(
     `SELECT a.id, a.title, a.excerpt, s.slug AS source_slug, a.published_at
        FROM articles a JOIN sources s ON s.id = a.source_id
       ORDER BY a.published_at DESC NULLS LAST`,
   );
+  // PR E: UMA consulta para todos os scores existentes — nada de um
+  // getExistingScore por artigo (eram 284 round-trips só nesta fase).
+  // Com --force, todos vão para o todo de qualquer jeito: nem consulta.
+  const existingHashes = force
+    ? new Map<string, string>()
+    : await getExistingScores(pool, rows.map((r) => r.id));
   const todo: ArticleRow[] = [];
   let skipped = 0;
   for (const row of rows) {
     if (limit > 0 && todo.length >= limit) break;
     if (!force) {
-      const existing = await getExistingScore(pool, row.id);
-      if (existing && existing.content_hash === contentHash(row.title, row.excerpt)) {
+      const existing = existingHashes.get(row.id);
+      if (existing && existing === contentHash(row.title, row.excerpt)) {
         skipped++;
         continue;
       }
@@ -152,9 +171,11 @@ async function classifyAll(
 
   // 2ª passada: ambíguos — cache primeiro, LLM em lote depois.
   if (pending.length > 0 && llm) {
+    // PR E: UMA consulta para o cache de todos os ambíguos.
+    const cachedByHash = await getCachedMany(pool, 'classify', pending.map((p) => p.hash));
     const uncached: typeof pending = [];
     for (const p of pending) {
-      const cached = await getCached(pool, 'classify', p.hash);
+      const cached = cachedByHash.get(p.hash);
       if (cached) {
         const payload = cached.payload as ClassifyResult;
         results.set(p.row.id, {
@@ -232,9 +253,31 @@ async function classifyAll(
     }
   }
 
-  for (const score of results.values()) {
-    await upsertScore(pool, score);
-    await replaceArticleCategories(pool, score.article_id, score.primary_category, score.secondary_categories);
+  // PR E: gravação em lotes de 50 (2 statements por lote: upsert de
+  // scores + categorias) — eram 2 round-trips POR ARTIGO (568 no deploy
+  // de 284 artigos). O onProgress alimenta o `backfill` de
+  // GET /ingestion/status enquanto o lote grava.
+  const scores = [...results.values()];
+  let written = 0;
+  opts?.onProgress?.({ total: rows.length, processed: skipped, classified: 0, skipped });
+  for (let i = 0; i < scores.length; i += CLASSIFY_WRITE_BATCH_SIZE) {
+    const batch = scores.slice(i, i + CLASSIFY_WRITE_BATCH_SIZE);
+    await upsertScores(pool, batch);
+    await replaceArticleCategoriesBatch(
+      pool,
+      batch.map((s) => ({
+        articleId: s.article_id,
+        primary: s.primary_category,
+        secondary: s.secondary_categories,
+      })),
+    );
+    written += batch.length;
+    opts?.onProgress?.({
+      total: rows.length,
+      processed: skipped + written,
+      classified: written,
+      skipped,
+    });
   }
   // Artigos na zona cinzenta 30–49: marcados para revisão (a flag
   // needs_review em article_scores é mantida por trigger na escrita).
@@ -242,6 +285,7 @@ async function classifyAll(
     (s) => s.relevance_score >= 30 && s.relevance_score <= 49,
   ).length;
   const stats = {
+    total: rows.length,
     classified: results.size,
     ambiguous,
     llmCalls,
@@ -428,7 +472,9 @@ export { classifyAll, runClustering };
  */
 export async function classifyUnscored(
   pool: ReturnType<typeof getPool>,
+  opts?: { onProgress?: (progress: ClassifyProgress) => void },
 ): Promise<{
+  total: number;
   classified: number;
   ambiguous: number;
   llmCalls: number;
@@ -439,5 +485,5 @@ export async function classifyUnscored(
 }> {
   const cfg = loadIntelligenceConfig();
   const { client: llm, mode } = await buildLlm('auto', cfg);
-  return classifyAll(pool, cfg, llm, mode, 0, false);
+  return classifyAll(pool, cfg, llm, mode, 0, false, opts);
 }

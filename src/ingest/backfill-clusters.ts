@@ -31,7 +31,10 @@ import type pg from 'pg';
 import { loadConfig } from '../config.js';
 import { getPool, closePool } from '../db.js';
 import { loadIntelligenceConfig } from '../intelligence/config.js';
-import { createSingletonCluster } from './run.js';
+import { createSingletonClusters } from './run.js';
+
+/** Tamanho dos lotes de criação de singletons (PR E): 50–100. */
+export const SINGLETON_CLUSTER_BATCH_SIZE = 100;
 
 function log(event: Record<string, unknown>): void {
   console.log(JSON.stringify({ ts: new Date().toISOString(), ...event }));
@@ -58,10 +61,12 @@ export async function backfillSingletonClusters(
       ORDER BY a.published_at ASC NULLS LAST, a.id ASC`,
     [cutoff],
   );
+  // PR E: criação em lotes de 100 (2 statements por lote) — eram 2
+  // round-trips POR ARTIGO (2 x 58 no deploy de referência).
   let created = 0;
-  for (const row of rows) {
-    await createSingletonCluster(pool, row.id, row.title);
-    created++;
+  for (let i = 0; i < rows.length; i += SINGLETON_CLUSTER_BATCH_SIZE) {
+    const batch = rows.slice(i, i + SINGLETON_CLUSTER_BATCH_SIZE);
+    created += (await createSingletonClusters(pool, batch)).length;
   }
   return { examined: rows.length, created };
 }

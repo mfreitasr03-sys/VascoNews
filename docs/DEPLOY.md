@@ -24,7 +24,15 @@
 - **Frontend:** `app/` (React + Vite + PWA). Build estático; a URL da API vem
   de `VITE_API_URL` **em tempo de build** (definir antes do build).
 - **API:** raiz do repo, imagem do `Dockerfile` (multi-stage, Node 20).
-  CMD padrão: `node dist/server.js` (escuta em `0.0.0.0:$PORT`).
+  CMD padrão: `node dist/server.js` (escuta em `0.0.0.0:$PORT`). O
+  servidor escuta a porta PRIMEIRO e os backfills (classificação +
+  clusters singleton) rodam DEPOIS do listen, em segundo plano,
+  guardados pelo lease da ingestão — a porta não espera mais o backfill
+  (antes, ~5,5 min sem listen no deploy e "Port scan timeout" no
+  Render). Progresso em `GET /ingestion/status` (objeto `backfill`).
+  O start continua `node dist/migrate.js && node dist/seed.js &&
+  node dist/server.js`; o `migrate.js` só aplica migrations (falha
+  derruba o deploy, como antes).
 - **Worker:** mesma imagem, CMD `node dist/worker.js` — ingestão imediata na
   inicialização e depois a cada 10 min (node-cron dentro do processo).
   Existe no `fly.toml` e no `docker-compose.yml`, mas **não no

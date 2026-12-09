@@ -239,9 +239,11 @@ agrupamento (um artigo pertence a no máximo 1 cluster na Etapa 1).
   corte de relevância no `/feed` (`feed_cutoff` = 50); o cluster sozinho
   não torna o artigo visível.
 - Backfill (`npm run backfill:clusters`): artigos acima do corte e sem
-  cluster ganham singleton; idempotente. Roda em TODO deploy, integrado
-  ao `src/migrate.ts` (o startCommand do Render é `node dist/migrate.js
-  && ...`), para pegar os artigos ingeridos entre o merge e o deploy.
+  cluster ganham singleton; idempotente. Roda em TODO deploy, para pegar
+  os artigos ingeridos entre o merge e o deploy — desde a PR (E), NÃO
+  mais dentro do `src/migrate.ts`: o servidor escuta a porta primeiro e
+  o backfill roda depois do listen, em segundo plano (ver "Backfills em
+  lote após o listen").
 - Limitação: no backfill, dois artigos acima do corte, sem cluster e com
   títulos similares ficam com singletons separados; o reagrupamento em
   lote (`npm run cluster`) os une. Novas ingestões já agrupam pares no
@@ -344,12 +346,61 @@ agrupamento (um artigo pertence a no máximo 1 cluster na Etapa 1).
 
 ## Backfill de classificação no deploy
 
-- `src/migrate.ts` roda o backfill de classificação ANTES do backfill de
-  clusters (a ordem importa: o de clusters só cria singletons para
-  artigos acima do corte, e sem score a relevância é 0). Idempotente: a
-  2ª execução classifica 0. Logs `classify_backfill_start/done`.
+- O backfill de classificação roda ANTES do backfill de clusters (a ordem
+  importa: o de clusters só cria singletons para artigos acima do corte,
+  e sem score a relevância é 0). Idempotente: a 2ª execução classifica 0.
+  Logs `classify_backfill_start/done` (antes da PR E) / `backfill_done`
+  (depois dela — ver próxima seção).
 - Não foi criado endpoint `/classify`: a classificação só acontece por
   ingestão, backfill de deploy ou CLI (`npm run classify`).
+
+## Backfills em lote após o listen (PR E)
+
+- Causa: no deploy da PR #6, a classificação de 284 artigos levou ~5 min
+  porque o `classifyAll` fazia ~850 round-trips sequenciais ao banco
+  (1 `getExistingScore` + 1 upsert de score + 1 replace de categorias por
+  artigo). Como o backfill rodava dentro do `migrate.ts`, antes do listen,
+  a porta só abriu ~5,5 min depois do início e o Render registrou
+  "Port scan timeout" (o deploy ainda foi live, mas o cold start ficou
+  longo).
+- Desenho: o servidor escuta a porta PRIMEIRO (`startServer()` em
+  `src/server.ts`) e os backfills rodam DEPOIS do listen, em segundo
+  plano (`src/backfill.ts`, `void runBackfills(pool)`). Falha de migration
+  continua derrubando o deploy (migrations seguem síncronas antes do
+  listen); só os backfills mudaram de lugar — e, se falharem, só logam o
+  erro (status `error` em `GET /ingestion/status`), sem derrubar o
+  servidor. O `/health` responde enquanto o backfill roda.
+- Trava: os backfills usam o MESMO lease da ingestão (tabela
+  `ingest_lock`, migration 004 — o código vive em `src/ingest/lock.ts` e
+  é compartilhado com o `POST /ingest`). Se outra instância (ou uma
+  rodada) detém o lease, o backfill é pulado com log (`backfill_skipped_
+  lease_held`, status `skipped`) e NÃO roda em paralelo. Liberação só
+  pelo dono, no finally; se o processo morrer, o lease expira sozinho.
+- Lotes: UMA consulta para os scores existentes (`getExistingScores`,
+  `article_id = ANY($1)`); upserts multi-linha de scores em lotes de 50
+  (`upsertScores` + espelho em `articles.relevance_score` num segundo
+  UPDATE com VALUES); categorias em lote (1 SELECT de slugs + 1 DELETE +
+  1 INSERT multi-linha, `replaceArticleCategoriesBatch`); clusters
+  singleton em lotes de 100 (`createSingletonClusters`, 2 statements por
+  lote). Medido ao vivo (banco local, 305 artigos): 271 ms no total —
+  12 classificados, 293 pulados, 12 clusters criados.
+- Progresso: `GET /ingestion/status` ganhou o objeto `backfill`
+  (`status` idle|running|done|skipped|error, `started_at`,
+  `finished_at`, `classify` { total, processed, classified, skipped,
+  ... }, `clusters` { examined, created }, `error`). Estado em memória,
+  mesmo padrão de `current_run`/`last_run` (zera no restart). Os campos
+  atuais do status não mudaram.
+- Semântica preservada: só regras por padrão; LLM só com
+  `ANTHROPIC_API_KEY` e dentro de `LLM_DAILY_COST_LIMIT_USD` (padrão
+  US$ 1,00); `needs_review` 30–49 mantido (trigger); idempotência por
+  `content_hash`; artigo sem score continua fora do feed.
+- Detalhes de implementação: o `run_id` do backfill é UUID puro (a
+  coluna `ingest_lock.run_id` é UUID — um prefixo `backfill-<uuid>`
+  quebra o UPDATE); o backfill se distingue nos logs pelo `msg`
+  (`backfill_*`). No `UPDATE` do espelho de `articles.relevance_score`,
+  os parâmetros do VALUES precisam de casts explícitos (`::uuid`,
+  `::numeric`) — sem eles o Postgres infere text e falha com
+  "operator does not exist: uuid = text".
 
 ## Elenco e alvos de mercado em config/squad.json
 
