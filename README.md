@@ -174,6 +174,34 @@ retenção remove artigos com `published_at` mais antigo que
 - **Nunca** baixar, cortar ou hospedar vídeos; nunca baixar/proxyar
   miniaturas — só a URL como texto. Sempre nome do canal + link original.
 
+## Política Editorial e FAQ
+
+- **Documentos**: `docs/POLITICA-EDITORIAL.md` (política editorial e de
+  republicação, aprovada por Marlon em 2026-12-09) e `docs/FAQ.md`
+  (texto final das 5 perguntas e respostas da seção FAQ do site — a
+  página no app é escopo do front).
+- **Identificação da fonte**: toda resposta pública traz
+  `source: { slug, name }` por artigo/vídeo, mais o link original.
+  O app exibe a fonte em cada card e o "Ler na fonte original".
+- **Retirada imediata** (`db/migrations/007_politica_editorial.sql`,
+  tabela `content_takedowns`): uma retirada ativa esconde o conteúdo
+  do feed, dos clusters, da busca, do detalhe e dos vídeos, invalida o
+  cache das listas e trava a reimportação dele (`skippedTakedown` no
+  resumo da rodada). Registro em `POST /admin/takedowns` (com
+  `INGEST_TOKEN`), auditoria em `GET /admin/takedowns`, revogação em
+  `POST /admin/takedowns/:id/revoke` (o registro continua existindo).
+  A contagem de retiradas ativas está em `GET /ingestion/status`
+  (`takedowns.active`). **Pendência**: o canal de contato para os
+  pedidos de retirada ainda não existe — nenhum endereço foi inventado.
+- **Republicação integral**: colunas `articles.full_text`,
+  `original_author`, `republication_basis` e `republicado_integral`.
+  A API serve o texto completo SOMENTE quando `republicado_integral`
+  é verdadeiro (com base registrada: `autorizacao_documentada`,
+  `licenca` ou `sem_autorizacao_presuncao_publica`). Não há busca
+  automática de texto completo — o campo é de preenchimento
+  explícito/manual futuro. O registro interno do alerta legal e da
+  decisão de Marlon está em `docs/DECISOES.md`.
+
 ## Arquitetura
 
 ```
@@ -320,11 +348,16 @@ curl localhost:3000/videos/<video_id-do-youtube>
 | GET | `/ingestion/status` | Última coleta por fonte, sucessos/falhas, `last_error` |
 | GET | `/videos` | Vídeos dos canais (relevância ≥ corte). Filtros: `channel`, `category`, `live`, `limit`, cursor |
 | GET | `/videos/:id` | Detalhe de um vídeo (UUID interno ou `video_id` do YouTube) |
+| POST | `/admin/takedowns` | Registra uma retirada (token `INGEST_TOKEN`). Corpo: `content_kind` (`article`/`video`), `url` ou `content_ref`, `requested_by`, `reason?` |
+| GET | `/admin/takedowns` | Lista as retiradas (auditoria; token `INGEST_TOKEN`) |
+| POST | `/admin/takedowns/:id/revoke` | Revoga uma retirada — nova autorização/fundamento (token `INGEST_TOKEN`) |
 
 As rotas `/api/articles`, `/api/articles/:id`, `/api/sources`,
 `/api/categories`, `/api/feed` e `/api/clusters/:id` são aliases das mesmas
 rotas. Todas as respostas trazem o header `X-Vasco-News-Disclaimer` e só
-incluem título, trecho curto, miniatura, fonte, data e link original.
+incluem título, trecho curto, miniatura, fonte, data e link original —
+exceto o artigo republicado integralmente, que inclui o texto completo
+com origem, autor e base (ver Política Editorial).
 Desde a Etapa 3 a API responde CORS (`Access-Control-Allow-Origin: *`,
 `GET, OPTIONS`) para o PWA poder consumir a API de outra origem.
 

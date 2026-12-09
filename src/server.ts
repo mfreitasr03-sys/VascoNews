@@ -26,6 +26,15 @@ import {
   type LockAcquireResult,
 } from './ingest/lock.js';
 import { runBackfills, getBackfillStatus } from './backfill.js';
+import {
+  ARTICLE_NOT_TAKEN_DOWN_SQL,
+  VIDEO_NOT_TAKEN_DOWN_SQL,
+  countActiveTakedowns,
+  listTakedowns,
+  registerTakedown,
+  resolveContentRef,
+  revokeTakedown,
+} from './ingest/takedowns.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 
 export const DISCLAIMER =
@@ -79,6 +88,12 @@ interface ArticleRow {
   source_name: string;
   category_slug: string | null;
   category_name: string | null;
+  // Republicação integral (migration 007): só existem quando o
+  // artigo foi republicado na íntegra; nos demais, NULL/false.
+  full_text: string | null;
+  original_author: string | null;
+  republication_basis: string | null;
+  republicado_integral: boolean;
 }
 
 export function toPublicArticle(row: ArticleRow) {
@@ -93,6 +108,18 @@ export function toPublicArticle(row: ArticleRow) {
     category: row.category_slug
       ? { slug: row.category_slug, name: row.category_name }
       : null,
+    // Texto completo SÓ para o artigo republicado integralmente
+    // (republicado_integral = true, com base registrada): nos demais
+    // a chave nem aparece na resposta — a API nunca vaza um
+    // full_text que não deveria ser exibido.
+    ...(row.republicado_integral
+      ? {
+          full_text: row.full_text,
+          original_author: row.original_author,
+          republication_basis: row.republication_basis,
+          republicado_integral: true,
+        }
+      : {}),
     disclaimer: DISCLAIMER,
   };
 }
@@ -100,7 +127,8 @@ export function toPublicArticle(row: ArticleRow) {
 const ARTICLE_SELECT = `
   SELECT a.id, a.title, a.excerpt, a.image_url, a.published_at, a.url,
          s.slug AS source_slug, s.name AS source_name,
-         c.slug AS category_slug, c.name AS category_name
+         c.slug AS category_slug, c.name AS category_name,
+         a.full_text, a.original_author, a.republication_basis, a.republicado_integral
     FROM articles a
     JOIN sources s ON s.id = a.source_id
     LEFT JOIN LATERAL (
@@ -120,6 +148,7 @@ const ARTICLE_SELECT_WITH_SCORE = `
   SELECT a.id, a.title, a.excerpt, a.image_url, a.published_at, a.url,
          s.slug AS source_slug, s.name AS source_name,
          c.slug AS category_slug, c.name AS category_name,
+         a.full_text, a.original_author, a.republication_basis, a.republicado_integral,
          COALESCE(sc.relevance_score, 0) AS relevance_score,
          COALESCE(sc.needs_review, false) AS needs_review
     FROM articles a
@@ -435,10 +464,11 @@ export function summarizeIngest(results: IngestStats[]) {
       clustered: acc.clustered + r.clustered,
       // ?? 0: mocks antigos de runIngest (testes) não têm o campo.
       skippedTooOld: acc.skippedTooOld + (r.skippedTooOld ?? 0),
+      skippedTakedown: acc.skippedTakedown + (r.skippedTakedown ?? 0),
       errors: acc.errors + (r.error ? 1 : 0),
       skipped: acc.skipped + (r.skipped ? 1 : 0),
     }),
-    { fetched: 0, inserted: 0, duplicates: 0, duplicatesUrl: 0, duplicatesTitle: 0, clustered: 0, skippedTooOld: 0, errors: 0, skipped: 0 },
+    { fetched: 0, inserted: 0, duplicates: 0, duplicatesUrl: 0, duplicatesTitle: 0, clustered: 0, skippedTooOld: 0, skippedTakedown: 0, errors: 0, skipped: 0 },
   );
   return { summary, sources: results };
 }
@@ -476,11 +506,11 @@ app.get('/sources', listSources);
 // status 'idle'|'running'|'done'|'skipped'|'error' + fases de
 // classificação e clusters). Estado em memória, como current_run/last_run.
 app.get('/ingestion/status', async () => {
-  // P0-B4: as quatro consultas são independentes e rodam em paralelo
-  // (Promise.all). Cada uma é best-effort por desenho: a falha de uma
-  // não derruba as demais — needs_review e videos viram null, como
-  // antes; só a consulta de sources (o núcleo do endpoint) ainda
-  // propaga o erro, como antes.
+  // P0-B4 + política editorial: as cinco consultas são independentes
+  // e rodam em paralelo (Promise.all). Cada uma é best-effort por
+  // desenho: a falha de uma não derruba as demais — needs_review,
+  // videos e takedowns viram null, como antes; só a consulta de
+  // sources (o núcleo do endpoint) ainda propaga o erro, como antes.
   const sourcesPromise = pool.query(
     `SELECT slug, name, type, active, fetch_interval_minutes,
             last_fetched_at, last_error,
@@ -526,10 +556,21 @@ app.get('/ingestion/status', async () => {
       return null;
     }
   })();
-  const [{ rows }, needsReview, videos] = await Promise.all([
+  // Política editorial — retiradas ativas (migration 007).
+  // Best-effort, como needs_review: se a migration ainda não rodou,
+  // vem null em vez de quebrar o endpoint.
+  const takedownsPromise = (async (): Promise<{ active: number } | null> => {
+    try {
+      return { active: await countActiveTakedowns(pool) };
+    } catch {
+      return null;
+    }
+  })();
+  const [{ rows }, needsReview, videos, takedowns] = await Promise.all([
     sourcesPromise,
     needsReviewPromise,
     videosPromise,
+    takedownsPromise,
   ]);
   const ok = rows.filter((r) => r.status === 'ok').length;
   const errors = rows.filter((r) => r.status === 'error').length;
@@ -538,6 +579,7 @@ app.get('/ingestion/status', async () => {
     summary: { total: rows.length, ok, errors },
     review: { needs_review: needsReview },
     videos,
+    takedowns,
     current_run: currentRun
       ? { run_id: currentRun.runId, started_at: currentRun.startedAt, status: 'running' }
       : null,
@@ -589,7 +631,9 @@ async function listArticles(request: FastifyRequest, reply: FastifyReply) {
     return JSON.parse(cached) as unknown;
   }
 
-  const where: string[] = [];
+  // Política editorial: conteúdo com retirada ativa some de TODAS
+  // as áreas públicas — o filtro é incondicional, não um parâmetro.
+  const where: string[] = [ARTICLE_NOT_TAKEN_DOWN_SQL];
   const params: unknown[] = [];
   if (category) {
     params.push(category);
@@ -645,7 +689,7 @@ app.get('/articles', listArticles);
 app.get('/api/articles/:id', async (request, reply) => {
   const { id } = request.params as { id: string };
   const { rows } = await pool.query<ArticleRow>(
-    `${ARTICLE_SELECT} WHERE a.id = $1`,
+    `${ARTICLE_SELECT} WHERE a.id = $1 AND ${ARTICLE_NOT_TAKEN_DOWN_SQL}`,
     [id],
   );
   if (!rows[0]) return reply.code(404).send({ error: 'artigo nao encontrado' });
@@ -655,7 +699,7 @@ app.get('/api/articles/:id', async (request, reply) => {
 app.get('/articles/:id', async (request, reply) => {
   const { id } = request.params as { id: string };
   const { rows } = await pool.query<ArticleRow>(
-    `${ARTICLE_SELECT} WHERE a.id = $1`,
+    `${ARTICLE_SELECT} WHERE a.id = $1 AND ${ARTICLE_NOT_TAKEN_DOWN_SQL}`,
     [id],
   );
   if (!rows[0]) return reply.code(404).send({ error: 'artigo nao encontrado' });
@@ -669,12 +713,16 @@ app.get('/api/articles/:id/related', async (request, reply) => {
       JOIN article_clusters ac ON ac.article_id = a.id
      WHERE ac.cluster_id IN (SELECT cluster_id FROM article_clusters WHERE article_id = $1)
        AND a.id <> $1
+       AND ${ARTICLE_NOT_TAKEN_DOWN_SQL}
      ORDER BY a.published_at DESC NULLS LAST, a.id DESC
      LIMIT 20`,
     [id],
   );
   if (rows.length === 0) {
-    const exists = await pool.query('SELECT 1 FROM articles WHERE id = $1', [id]);
+    const exists = await pool.query(
+      `SELECT 1 FROM articles a WHERE a.id = $1 AND ${ARTICLE_NOT_TAKEN_DOWN_SQL}`,
+      [id],
+    );
     if (exists.rowCount === 0) {
       return reply.code(404).send({ error: 'artigo nao encontrado' });
     }
@@ -748,6 +796,7 @@ const CLUSTER_LIST_SQL = `
         FROM article_clusters ac
         JOIN articles a ON a.id = ac.article_id
         LEFT JOIN article_scores sc ON sc.article_id = a.id
+       WHERE ${ARTICLE_NOT_TAKEN_DOWN_SQL}
        GROUP BY ac.cluster_id
     ) agg ON agg.cluster_id = c.id
     JOIN LATERAL (
@@ -756,6 +805,7 @@ const CLUSTER_LIST_SQL = `
         JOIN articles a ON a.id = ac2.article_id
         LEFT JOIN article_scores sc ON sc.article_id = a.id
        WHERE ac2.cluster_id = c.id
+         AND ${ARTICLE_NOT_TAKEN_DOWN_SQL}
        ORDER BY COALESCE(sc.relevance_score, 0) DESC,
                 a.published_at ASC NULLS LAST, a.id ASC
        LIMIT 1
@@ -779,6 +829,7 @@ const CLUSTER_LIST_SQL_FEED = `
         JOIN articles a ON a.id = ac.article_id
         LEFT JOIN article_scores sc ON sc.article_id = a.id
        WHERE NOT COALESCE(sc.needs_review, false)
+         AND ${ARTICLE_NOT_TAKEN_DOWN_SQL}
        GROUP BY ac.cluster_id
     ) agg ON agg.cluster_id = c.id
     JOIN LATERAL (
@@ -788,6 +839,7 @@ const CLUSTER_LIST_SQL_FEED = `
         LEFT JOIN article_scores sc ON sc.article_id = a.id
        WHERE ac2.cluster_id = c.id
          AND NOT COALESCE(sc.needs_review, false)
+         AND ${ARTICLE_NOT_TAKEN_DOWN_SQL}
        ORDER BY COALESCE(sc.relevance_score, 0) DESC,
                 a.published_at ASC NULLS LAST, a.id ASC
        LIMIT 1
@@ -845,6 +897,7 @@ async function listFeed(request: FastifyRequest, reply: FastifyReply) {
         JOIN article_clusters acl ON acl.article_id = a.id
        WHERE acl.cluster_id = $1
          AND NOT COALESCE(sc.needs_review, false)
+         AND ${ARTICLE_NOT_TAKEN_DOWN_SQL}
        ORDER BY COALESCE(sc.relevance_score, 0) DESC, a.published_at DESC NULLS LAST`,
       [row.id],
     );
@@ -901,6 +954,7 @@ async function getCluster(request: FastifyRequest, reply: FastifyReply) {
     `${ARTICLE_SELECT_WITH_SCORE}
       JOIN article_clusters acl ON acl.article_id = a.id
      WHERE acl.cluster_id = $1
+       AND ${ARTICLE_NOT_TAKEN_DOWN_SQL}
      ORDER BY COALESCE(sc.relevance_score, 0) DESC, a.published_at DESC NULLS LAST`,
     [id],
   );
@@ -1027,7 +1081,9 @@ async function listVideos(request: FastifyRequest, reply: FastifyReply) {
     return JSON.parse(cached) as unknown;
   }
 
-  const where: string[] = ['COALESCE(vs.relevance_score, 0) >= $1'];
+  // Política editorial: vídeo com retirada ativa some das áreas
+  // públicas — mesmo filtro incondicional dos artigos.
+  const where: string[] = ['COALESCE(vs.relevance_score, 0) >= $1', VIDEO_NOT_TAKEN_DOWN_SQL];
   const params: unknown[] = [cutoff];
   if (channel) {
     params.push(channel);
@@ -1077,9 +1133,15 @@ async function getVideo(request: FastifyRequest, reply: FastifyReply) {
   const { id } = request.params as { id: string };
   let rows: VideoRow[];
   if (YOUTUBE_VIDEO_ID_RE.test(id)) {
-    ({ rows } = await pool.query<VideoRow>(`${VIDEO_SELECT} WHERE v.video_id = $1`, [id]));
+    ({ rows } = await pool.query<VideoRow>(
+      `${VIDEO_SELECT} WHERE v.video_id = $1 AND ${VIDEO_NOT_TAKEN_DOWN_SQL}`,
+      [id],
+    ));
   } else if (UUID_RE.test(id)) {
-    ({ rows } = await pool.query<VideoRow>(`${VIDEO_SELECT} WHERE v.id = $1`, [id]));
+    ({ rows } = await pool.query<VideoRow>(
+      `${VIDEO_SELECT} WHERE v.id = $1 AND ${VIDEO_NOT_TAKEN_DOWN_SQL}`,
+      [id],
+    ));
   } else {
     return reply.code(404).send({ error: 'video nao encontrado' });
   }
@@ -1089,6 +1151,119 @@ async function getVideo(request: FastifyRequest, reply: FastifyReply) {
 
 app.get('/videos/:id', getVideo);
 app.get('/api/videos/:id', getVideo);
+
+// ---------------------------------------------------------------------------
+// Política Editorial — admin de retiradas (docs/POLITICA-EDITORIAL.md).
+//
+// POST /admin/takedowns: registra um pedido de retirada. O conteúdo
+// some IMEDIATAMENTE de todas as áreas públicas (o registro invalida
+// o cache das listas) e não é reimportado enquanto a retirada estiver
+// ativa. GET /admin/takedowns: lista a auditoria. POST
+// /admin/takedowns/:id/revoke: revoga (nova autorização/fundamento) —
+// o registro continua existindo como auditoria.
+//
+// Autenticação: o MESMO INGEST_TOKEN do POST /ingest (503 sem ele
+// configurado, 401 com ele errado). Não há interface web: o registro
+// é feito por quem recebe o pedido de retirada (operador), com o
+// token. O canal de contato do pedido (e-mail/formulário) ainda não
+// existe — é pendência do Marlon; ver docs/POLITICA-EDITORIAL.md.
+// ---------------------------------------------------------------------------
+
+function requireAdminToken(request: FastifyRequest, reply: FastifyReply): boolean {
+  const configured = process.env.INGEST_TOKEN;
+  if (!configured) {
+    void reply.code(503).send({ error: 'admin nao configurado (INGEST_TOKEN ausente)' });
+    return false;
+  }
+  const provided = extractIngestToken(request);
+  if (!provided || !tokensEqual(provided, configured)) {
+    void reply.code(401).send({ error: 'token de admin invalido' });
+    return false;
+  }
+  return true;
+}
+
+async function invalidatePublicCaches(): Promise<void> {
+  // A retirada tem que refletir na hora: sem isso, as listas
+  // continuariam servindo o conteúdo do cache por até 60s.
+  // O /feed tem cache próprio (P0-B1, chave 'feed:...') e precisa
+  // entrar aqui, senão o card retirado seguiria no feed até o TTL.
+  await cache.deletePrefix('feed:');
+  await cache.deletePrefix('articles:');
+  await cache.deletePrefix('videos:');
+}
+
+app.post('/admin/takedowns', async (request, reply) => {
+  if (!requireAdminToken(request, reply)) return;
+  const body = (request.body ?? {}) as Record<string, unknown>;
+  const contentKind = body.content_kind;
+  if (contentKind !== 'article' && contentKind !== 'video') {
+    return reply.code(400).send({ error: 'content_kind deve ser article ou video' });
+  }
+  const contentRef = resolveContentRef(contentKind, {
+    content_ref: typeof body.content_ref === 'string' ? body.content_ref : undefined,
+    url: typeof body.url === 'string' ? body.url : undefined,
+  });
+  if (!contentRef) {
+    return reply.code(400).send({
+      error:
+        contentKind === 'article'
+          ? 'informe url (original) ou content_ref (url_hash)'
+          : 'informe url (watch/shorts) ou content_ref (video_id)',
+    });
+  }
+  const requestedBy = typeof body.requested_by === 'string' ? body.requested_by.trim() : '';
+  if (!requestedBy) {
+    return reply.code(400).send({ error: 'requested_by obrigatorio (quem pediu a retirada)' });
+  }
+  try {
+    const { record, created } = await registerTakedown(pool, {
+      content_kind: contentKind,
+      content_ref: contentRef,
+      source_slug: typeof body.source_slug === 'string' ? body.source_slug : null,
+      requested_by: requestedBy,
+      reason: typeof body.reason === 'string' ? body.reason : null,
+      notes: typeof body.notes === 'string' ? body.notes : null,
+    });
+    await invalidatePublicCaches();
+    app.log.info({ msg: 'takedown_registered', id: record.id, content_kind: contentKind, content_ref: contentRef, created });
+    return reply.code(created ? 201 : 200).send({ takedown: record, created });
+  } catch (err) {
+    request.log.error({ err, msg: 'takedown_register_error' });
+    return reply.code(500).send({ error: 'falha ao registrar retirada' });
+  }
+});
+
+app.get('/admin/takedowns', async (request, reply) => {
+  if (!requireAdminToken(request, reply)) return;
+  const query = request.query as Record<string, string | undefined>;
+  const limit = Math.min(Math.max(Number.parseInt(query.limit ?? '100', 10) || 100, 1), 500);
+  try {
+    const takedowns = await listTakedowns(pool, limit);
+    return { takedowns };
+  } catch (err) {
+    request.log.error({ err, msg: 'takedown_list_error' });
+    return reply.code(500).send({ error: 'falha ao listar retiradas' });
+  }
+});
+
+app.post('/admin/takedowns/:id/revoke', async (request, reply) => {
+  if (!requireAdminToken(request, reply)) return;
+  const { id } = request.params as { id: string };
+  if (!UUID_RE.test(id)) {
+    return reply.code(400).send({ error: 'id invalido' });
+  }
+  try {
+    const record = await revokeTakedown(pool, id);
+    if (!record) return reply.code(404).send({ error: 'retirada nao encontrada' });
+    await invalidatePublicCaches();
+    app.log.info({ msg: 'takedown_revoked', id: record.id, content_kind: record.content_kind, content_ref: record.content_ref });
+    return { takedown: record };
+  } catch (err) {
+    request.log.error({ err, msg: 'takedown_revoke_error' });
+    return reply.code(500).send({ error: 'falha ao revogar retirada' });
+  }
+});
 
 /**
  * Sobe o servidor (PR E): escuta a porta PRIMEIRO e só depois dispara

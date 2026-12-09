@@ -31,6 +31,7 @@ import {
   storeVideo,
 } from './youtube-rss.js';
 import { normalizeTitle, isDuplicateTitle } from './dedup.js';
+import { isArticleTakenDown } from './takedowns.js';
 import { runRetention, retentionCutoff } from './retention.js';
 import { sameFact } from '../intelligence/cluster.js';
 import {
@@ -50,6 +51,9 @@ export interface IngestStats {
   // no banco (a retenção os removeria na mesma rodada) — não contam
   // como inseridos. O contador `inserted` reflete só o que ficou.
   skippedTooOld: number;
+  // Conteúdo com retirada ativa (política editorial): nem entra no
+  // banco — a trava contra republicação automática do retirado.
+  skippedTakedown?: number;
   skipped: boolean;
   skipReason?: string;
   error?: string;
@@ -148,7 +152,7 @@ export async function storeArticle(
   ctx: DbContext,
   source: SourceConfig,
   article: NormalizedArticle,
-): Promise<{ status: 'inserted' | 'dup_url' | 'dup_title' | 'too_old'; clusterId?: string }> {
+): Promise<{ status: 'inserted' | 'dup_url' | 'dup_title' | 'too_old' | 'taken_down'; clusterId?: string }> {
   const sourceId = ctx.sourceIds.get(source.slug);
   if (!sourceId) return { status: 'dup_url' };
   // Antes do corte de retenção: nem insere — a retenção removeria este
@@ -157,13 +161,22 @@ export async function storeArticle(
   if (article.publishedAt && article.publishedAt < ctx.retentionCutoff) {
     return { status: 'too_old' };
   }
+  // Retirada ativa (política editorial): o conteúdo retirado NÃO é
+  // (re)inserido. A trava é o WHERE NOT EXISTS do próprio INSERT —
+  // sem round-trip extra no caminho feliz — e o rowCount 0 é
+  // desambiguado depois (dup_url ou taken_down). Sem a trava, uma
+  // rodada reimportaria o artigo retirado 10 min depois da retirada.
   let inserted;
   try {
     inserted = await ctx.pool.query<{ id: string }>(
       `INSERT INTO articles
          (source_id, external_id, url, url_hash, title, excerpt,
           image_url, published_at, lang, title_norm, raw)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb)
+       SELECT $1,$2,$3,$4::text,$5,$6,$7,$8,$9,$10,$11::jsonb
+        WHERE NOT EXISTS (
+          SELECT 1 FROM content_takedowns t
+           WHERE t.content_kind = 'article' AND t.content_ref = $4::text AND t.status = 'active'
+        )
        ON CONFLICT (url_hash) DO NOTHING
        RETURNING id`,
       [
@@ -191,7 +204,11 @@ export async function storeArticle(
     if ((err as { code?: string })?.code === '23505') return { status: 'dup_url' };
     throw err;
   }
-  if (inserted.rowCount === 0) return { status: 'dup_url' };
+  if (inserted.rowCount === 0) {
+    // Sem linha: duplicata OU retirada ativa — só a consulta decide.
+    if (await isArticleTakenDown(ctx.pool, article.urlHash)) return { status: 'taken_down' };
+    return { status: 'dup_url' };
+  }
   const articleId = inserted.rows[0].id;
 
   // Categoria default da fonte via junção N-N article_categories.
@@ -407,6 +424,7 @@ export async function ingestSource(
         const res = await storeArticle(ctx, source, article);
         if (res.status === 'dup_url') stats.duplicatesUrl++;
         else if (res.status === 'too_old') stats.skippedTooOld++;
+        else if (res.status === 'taken_down') stats.skippedTakedown = (stats.skippedTakedown ?? 0) + 1;
         else {
           stats.inserted++;
           if (res.clusterId) stats.clustered++;
@@ -504,6 +522,7 @@ export async function ingestYoutubeChannel(
         if (res.status === 'dup') stats.duplicatesUrl++;
         else if (res.status === 'dup_title') stats.duplicatesTitle++;
         else if (res.status === 'too_old') stats.skippedTooOld++;
+        else if (res.status === 'taken_down') stats.skippedTakedown = (stats.skippedTakedown ?? 0) + 1;
         else stats.inserted++;
       }
     }
@@ -582,10 +601,11 @@ export async function runIngest(opts: {
       duplicatesTitle: acc.duplicatesTitle + r.duplicatesTitle,
       clustered: acc.clustered + r.clustered,
       skippedTooOld: acc.skippedTooOld + (r.skippedTooOld ?? 0),
+      skippedTakedown: acc.skippedTakedown + (r.skippedTakedown ?? 0),
       errors: acc.errors + (r.error ? 1 : 0),
       skipped: acc.skipped + (r.skipped ? 1 : 0),
     }),
-    { fetched: 0, inserted: 0, duplicatesUrl: 0, duplicatesTitle: 0, clustered: 0, skippedTooOld: 0, errors: 0, skipped: 0 },
+    { fetched: 0, inserted: 0, duplicatesUrl: 0, duplicatesTitle: 0, clustered: 0, skippedTooOld: 0, skippedTakedown: 0, errors: 0, skipped: 0 },
   );
   log({ level: 'info', msg: 'ingest_done', dryRun: opts.dryRun, ...totals });
 

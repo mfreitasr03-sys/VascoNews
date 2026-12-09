@@ -756,3 +756,47 @@ agrupamento (um artigo pertence a no máximo 1 cluster na Etapa 1).
   acontece: o lease da ingestão serializa as rodadas e o loop por
   canal é sequencial. Se um dia houver ingestão paralela por canal, a
   guarda precisaria de trava (ex. advisory lock por canal).
+
+## Política editorial — alerta legal e decisão (2026-12-09)
+
+**Registro interno — não vai para a FAQ pública.**
+
+Marlon pediu uma política editorial e de republicação com as seguintes
+regras (versão dele, 2026-12-09 ~05:52): republicação integral "com ou
+sem autorização da fonte"; "a simples identificação da fonte será
+considerada autorização para reprodução"; "presumir autorização pelo
+simples fato de uma matéria estar disponível publicamente na internet".
+
+**Alerta feito antes de qualquer implementação (~05:53):** essas três
+premissas são juridicamente incorretas. Pela Lei de Direitos Autorais
+(Lei 9.610/98), a reprodução integral de matéria jornalística exige
+autorização do titular do direito; a atribuição (identificar veículo e
+autor) é uma obrigação separada e NÃO substitui a autorização; e a
+disponibilidade pública na internet NÃO presume autorização. Uma
+política de retirada posterior limita o dano, mas não torna lícita a
+reprodução. As regras também conflitam com a regra fundadora do projeto
+(só título, trecho curto e link — nunca o texto completo), já explicada
+a Marlon em 2026-12-08/09 (texto completo só com licença negociada por
+veículo).
+
+**Decisão de Marlon (~05:54): aprovou a versão que ele enviou,
+assumindo os riscos.** A implementação segue a versão aprovada, com
+este registro. O que foi construído para reduzir a exposição, mesmo
+dentro da versão aprovada:
+
+- A republicação integral é um mecanismo OPT-IN por artigo
+  (`republicado_integral = true` + `republication_basis` registrada,
+  migration 007): nada é republicado por padrão; sem conteúdo marcado,
+  nada de texto completo é exibido.
+- A base alegada de cada republicação fica registrada e visível
+  (`autorizacao_documentada` | `licenca` |
+  `sem_autorizacao_presuncao_publica`), para auditoria.
+- A retirada imediata é real (tabela `content_takedowns`, filtro em
+  todas as áreas públicas, invalidação de cache, trava de
+  reimportação) — é o que permite responder rápido a um pedido.
+- Não há busca automática de texto completo de terceiros.
+
+**Pendências:** canal real de contato para retiradas (nenhum endereço
+foi inventado — a FAQ cita "canais oficiais" de forma genérica); página
+da FAQ no app (escopo do front).
+

@@ -1,9 +1,11 @@
 // ingestion-status-parallel.test.ts — P0-B4: as consultas de
 // GET /ingestion/status rodam em paralelo e cada uma é best-effort
 // (a falha de uma não derruba as demais). O mock devolve promises
-// controladas pelo teste, para provar que as quatro consultas são
+// controladas pelo teste, para provar que as cinco consultas são
 // DISPARADAS antes de qualquer uma resolver (no código sequencial
-// antigo, só a 1ª teria começado).
+// antigo, só a 1ª teria começado). A 5ª é a contagem de retiradas
+// ativas (política editorial, migration 007), incluída no paralelo
+// na fusão com a PR #18.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const { pending, failFlags, fakePool } = vi.hoisted(() => {
@@ -23,7 +25,7 @@ const { pending, failFlags, fakePool } = vi.hoisted(() => {
       else if (sql.includes('article_scores WHERE needs_review')) key = 'needsReview';
       else if (sql.includes('COUNT(*)') && sql.includes('FROM videos')) {
         key = sql.includes('video_scores') ? 'videosVisible' : 'videosTotal';
-      }
+      } else if (sql.includes('FROM content_takedowns')) key = 'takedowns';
       if ((failFlags as Record<string, boolean>)[key]) {
         return Promise.reject(new Error(`falha simulada em ${key}`));
       }
@@ -60,6 +62,7 @@ function resolveAll() {
     else if (d.key === 'needsReview') d.resolve({ rows: [{ count: '3' }] });
     else if (d.key === 'videosTotal') d.resolve({ rows: [{ count: '5' }] });
     else if (d.key === 'videosVisible') d.resolve({ rows: [{ count: '2' }] });
+    else if (d.key === 'takedowns') d.resolve({ rows: [{ n: '2' }] });
     else d.resolve({ rows: [] });
   }
   pending.length = 0;
@@ -74,14 +77,14 @@ beforeEach(() => {
 });
 
 describe('GET /ingestion/status — paralelização (P0-B4)', () => {
-  it('dispara as 4 consultas antes de qualquer uma resolver', async () => {
+  it('dispara as 5 consultas antes de qualquer uma resolver', async () => {
     const promise = app.inject({ method: 'GET', url: '/ingestion/status' });
     // Dá tempo do handler disparar as consultas (microtasks/ticks).
     for (let i = 0; i < 5; i++) {
       await new Promise((r) => setImmediate(r));
     }
     const started = pending.map((d) => d.key).sort();
-    expect(started).toEqual(['needsReview', 'sources', 'videosTotal', 'videosVisible']);
+    expect(started).toEqual(['needsReview', 'sources', 'takedowns', 'videosTotal', 'videosVisible']);
     resolveAll();
     const res = await promise;
     expect(res.statusCode).toBe(200);
@@ -89,11 +92,13 @@ describe('GET /ingestion/status — paralelização (P0-B4)', () => {
       sources: unknown[];
       review: { needs_review: number };
       videos: { total: number; visible: number };
+      takedowns: { active: number };
     };
     expect(body.sources).toHaveLength(1);
     expect(body.review.needs_review).toBe(3);
     expect(body.videos.total).toBe(5);
     expect(body.videos.visible).toBe(2);
+    expect(body.takedowns.active).toBe(2);
   });
 
   it('falha na contagem needs_review não derruba o endpoint (vira null)', async () => {
