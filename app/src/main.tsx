@@ -10,6 +10,7 @@ import '@fontsource/archivo/600.css';
 import '@fontsource/archivo/700.css';
 import './styles.css';
 import './videos.css';
+import './filter-menu.css';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

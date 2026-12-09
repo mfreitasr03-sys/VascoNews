@@ -1,0 +1,76 @@
+/* Menu de filtros (hambúrguer): as tags vivem dentro do menu, nunca
+   soltas na página. Reusa as variáveis de tema e o vermelho de acento
+   já existentes. Sem escudo nem logos de terceiros. */
+
+/* Linha do título da seção com o botão do menu ao lado. */
+.section-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 4px 12px;
+}
+
+.section-header .feed-title {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+}
+
+.filter-menu {
+  position: relative;
+  flex: none;
+}
+
+.filter-menu-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.filter-menu-btn[aria-expanded='true'] {
+  border-color: var(--accent-solid);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.filter-menu-icon {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.filter-menu-label {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Painel do menu: abre abaixo do botão, sobre o conteúdo. */
+.filter-menu-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 20;
+  width: min(320px, calc(100vw - 32px));
+  padding: 12px 12px 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.filter-menu-group-label {
+  margin: 4px 4px 2px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
