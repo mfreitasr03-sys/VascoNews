@@ -1,4 +1,4 @@
-import { getActiveSponsor, type Sponsor } from '../config/sponsors';
+import { getActiveSponsorAt, type Sponsor } from '../config/sponsors';
 
 function SponsorAd({ sponsor }: { sponsor: Sponsor }) {
   // Sem link (string vazia), o botão fica desativado em vez de apontar
@@ -55,12 +55,30 @@ function HeroFallback() {
 }
 
 /**
- * Espaço de patrocínio no lugar do hero (3.6d, só na aba Feed).
- * Mostra o primeiro patrocinador ativo de `SPONSORS`; sem patrocinador
- * ativo, volta o hero atual.
+ * Espaço reservado neutro (3.6e): segundo espaço da home quando não há
+ * segundo anunciante ativo. Sem copy de patrocinador, sem botão — só o
+ * selo "Publicidade" e a marcação de reserva.
  */
-export function SponsorBanner() {
-  const sponsor = getActiveSponsor();
-  if (!sponsor) return <HeroFallback />;
+function ReservedSlot() {
+  return (
+    <section
+      className="sponsor-banner sponsor-reserved"
+      aria-label="Espaço publicitário reservado"
+    >
+      <span className="sponsor-label">Publicidade</span>
+      <p className="sponsor-reserved-text">Espaço reservado</p>
+    </section>
+  );
+}
+
+/**
+ * Espaço de patrocínio (3.6d, só na aba Feed; 3.6e: segundo espaço na home).
+ * `index` é o N-ésimo patrocinador ativo (0 = primeiro). Sem patrocinador
+ * nesse índice, o primeiro espaço volta o hero; os demais mostram o
+ * espaço reservado neutro.
+ */
+export function SponsorBanner({ index = 0 }: { index?: number }) {
+  const sponsor = getActiveSponsorAt(index);
+  if (!sponsor) return index === 0 ? <HeroFallback /> : <ReservedSlot />;
   return <SponsorAd sponsor={sponsor} />;
 }
