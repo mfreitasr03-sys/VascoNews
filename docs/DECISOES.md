@@ -466,3 +466,71 @@ agrupamento (um artigo pertence a no máximo 1 cluster na Etapa 1).
   artigos que envelheceram ENTRE rodadas (inseridos numa rodada anterior
   e hoje fora da janela). Não há mais remoção em massa do que a própria
   rodada acabou de inserir.
+
+# Decisões — PR categorias-e-imagens
+
+## Categorias padrão: 7, sem `geral`
+
+- A API serve só `jogo`, `mercado-da-bola`, `base`, `saf`, `bastidores`,
+  `torcida`, `outros` (nomes: Jogo, Mercado, Base, SAF, Bastidores,
+  Torcida, Outros). `GET /categories` devolve as linhas da tabela
+  `categories` — sem linha `geral`, a API não a serve.
+- `geral` era só a categoria default da fonte na ingestão e o seed da
+  Etapa 1; a classificação da Etapa 2 nunca a emitiu (config/categories.json
+  nunca a teve). Migration `005_categories_padrao.sql`: reatribui os
+  vínculos de `geral` para `outros` (nada apagado — o artigo continua
+  existindo e classificado), remove a linha `geral` e renomeia o display
+  de `mercado-da-bola` para "Mercado". O comentário da 002 sobre `geral`
+  como legado fica superado pela 005 (a 002 não foi reescrita: migrations
+  aplicadas são história).
+- O display "Mercado da Bola" virou "Mercado" no seed, na config e na
+  migration 005. O SLUG `mercado-da-bola` NÃO mudou: o app o usa como
+  identificador (tipos, fallback de categorias, testes) e o rótulo
+  exibido no app vem do mapa próprio dele, não do nome da API.
+- `src/seed.ts` semeia as 7; `config/sources.config.json` (12 fontes com
+  `geral`) e o fallback de ingestão (`src/ingest/run.ts`) agora usam
+  `outros` como default.
+
+## Desempenho de jogador do elenco -> Jogo
+
+- Regra em `src/intelligence/categories.ts` (`classifyCategories`,
+  5º parâmetro opcional com os nomes do elenco): NOME DO ELENCO
+  (config/squad.json, só `squad` — alvos de mercado não contam) + SINAL
+  DE DESEMPENHO EM CAMPO (config/categories.json, `player_performance`,
+  27 palavras) NO TÍTULO. O trecho não conta: traz elogio genérico e
+  boilerplate de SEO que promoveria indevidamente a Jogo uma notícia de
+  treino nas férias (verificado: "De férias, Robert Renan treina em
+  clube de Brasília", eval-30, rotulado bastidores).
+- Se houver qualquer palavra-chave de mercado, o mercado ganha e o bônus
+  não se aplica ("Jogadas de Igor Formiga, cogitado no Vasco" continua
+  mercado; "Jogadas de Kaio Pantaleão, cogitado no Vasco" nem é elenco).
+- O bônus (2 acertos no título) faz jogo vencer o ranking sem apagar os
+  demais scores; as secundárias seguem calculadas normalmente.
+- Efeito medido: eval-60 58/60 e eval-30 27/30, IDÊNTICOS com e sem a
+  regra (mesmos erros pré-existentes) — zero regressão nos dois conjuntos;
+  o caso que motivou ("Puma Rodríguez melhor temporada da carreira e
+  consegue feito no Vasco", relevância 100, caía em Outros) agora é Jogo.
+- Limite conhecido: artigos JÁ classificados não são reclassificados
+  (o backfill só cobre os sem score; invalidação é por content_hash) —
+  o artigo do Puma já no banco continua com a categoria antiga até uma
+  reclassificação forçada, que não faz parte desta PR.
+
+## Imagem: só URL como texto, nunca baixar nem hospedar
+
+- Extração — RSS (`src/ingest/rss.ts`, `pickImage`): `enclosure` ->
+  `media:thumbnail` -> `media:content` -> primeiro `<img>` de
+  `content:encoded`/`content`. YouTube (`src/ingest/youtube.ts`):
+  `snippet.thumbnails.high ?? medium ?? null`.
+- Armazenamento — `src/ingest/run.ts` (`storeArticle`) grava a URL em
+  `articles.image_url` (TEXT, anulável; `db/migrations/001_init.sql`).
+  Ausente -> NULL. Nenhum download, proxy ou hospedagem em lugar nenhum
+  do backend (os únicos `fetch` em `src/` são a API da Anthropic e o
+  `robots.txt`).
+- API — `src/server.ts` devolve `image_url` verbatim (`toPublicArticle`,
+  `ARTICLE_SELECT`, `ARTICLE_SELECT_WITH_SCORE`, membros de cluster):
+  NULL continua NULL.
+- Se a fonte bloquear o carregamento, o backend NÃO FAZ NADA: a URL
+  continua sendo devolvida como está; o carregamento é do cliente. No
+  app, `onError` marca a imagem como quebrada e o card mostra o fallback
+  de textura (`card-thumb-fallback`, `app/src/components/ArticleCard.tsx`
+  e `ClusterCard.tsx`, só leitura nesta PR).

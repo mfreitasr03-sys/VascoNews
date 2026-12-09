@@ -2,10 +2,13 @@ import { describe, it, expect } from 'vitest';
 import { loadIntelligenceConfig } from '../src/intelligence/config.js';
 import { classifyCategories, scoreText } from '../src/intelligence/categories.js';
 
-const cfg = loadIntelligenceConfig().categories;
+const fullCfg = loadIntelligenceConfig();
+const cfg = fullCfg.categories;
+// Caminho de produção: nomes do elenco para a regra de desempenho -> Jogo.
+const squad = fullCfg.squad.squad;
 
 function classify(title: string, excerpt = '', relevant = true) {
-  return classifyCategories(title, excerpt, relevant, cfg);
+  return classifyCategories(title, excerpt, relevant, cfg, squad);
 }
 
 describe('classifyCategories', () => {

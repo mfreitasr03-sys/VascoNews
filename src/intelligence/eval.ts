@@ -51,7 +51,7 @@ async function main(): Promise<void> {
   const rulesPred = rows.map((r) => {
     const rel = scoreRelevance({ title: r.title, excerpt: r.excerpt, sourceSlug: r.source }, cfg.relevance);
     const relevant = isFeedVisible(rel.score, cfg.relevance);
-    const cats = classifyCategories(r.title, r.excerpt, relevant, cfg.categories);
+    const cats = classifyCategories(r.title, r.excerpt, relevant, cfg.categories, cfg.squad.squad);
     return { id: r.article_id, relevant, category: cats.primary, score: rel.score, ambiguous: rel.ambiguous };
   });
   report('rules (sem LLM)', rows, rulesPred);

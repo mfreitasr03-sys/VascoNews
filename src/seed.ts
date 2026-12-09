@@ -1,5 +1,6 @@
 // seed.ts — sincroniza config/sources.yaml com o banco (upsert por slug)
-// e garante as 6 categorias. Rode após o migrate: `npm run seed`.
+// e garante as 7 categorias padrão (sem `geral` — removida na PR
+// categorias-e-imagens, migration 005). Rode após o migrate: `npm run seed`.
 
 import 'dotenv/config';
 import { loadConfig } from './config.js';
@@ -11,13 +12,12 @@ async function main(): Promise<void> {
 
   const categories: Array<[string, string]> = [
     ['jogo', 'Jogo'],
-    ['mercado-da-bola', 'Mercado da Bola'],
+    ['mercado-da-bola', 'Mercado'],
     ['base', 'Base'],
     ['saf', 'SAF'],
     ['bastidores', 'Bastidores'],
     ['torcida', 'Torcida'],
     ['outros', 'Outros'],
-    ['geral', 'Geral'],
   ];
   for (const [slug, name] of categories) {
     await pool.query(

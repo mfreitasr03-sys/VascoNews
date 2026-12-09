@@ -141,7 +141,10 @@ export async function storeArticle(
   const articleId = inserted.rows[0].id;
 
   // Categoria default da fonte via junção N-N article_categories.
-  const categoryId = ctx.categoryIds.get(source.category) ?? ctx.categoryIds.get('geral') ?? null;
+  // `geral` não existe mais (PR categorias-e-imagens, migration 005):
+  // o fallback é `outros`; a classificação depois substitui pela
+  // categoria real (ver src/intelligence/run.ts).
+  const categoryId = ctx.categoryIds.get(source.category) ?? ctx.categoryIds.get('outros') ?? null;
   if (categoryId) {
     await ctx.pool.query(
       'INSERT INTO article_categories (article_id, category_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',

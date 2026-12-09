@@ -53,6 +53,11 @@ export interface CategoryConfig {
   max_secondary: number;
   priority: string[];
   categories: Array<{ slug: string; name: string; keywords: string[] }>;
+  // Sinais de desempenho em campo (PR categorias-e-imagens): combinados
+  // com um nome do elenco (config/squad.json, só `squad`), levam o artigo
+  // para Jogo — desde que não haja sinal de mercado. Opcional: configs
+  // antigas sem a chave simplesmente não aplicam o bônus.
+  player_performance?: { keywords: string[]; notes?: string };
 }
 
 export interface ClusteringConfig {
