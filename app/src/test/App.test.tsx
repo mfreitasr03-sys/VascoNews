@@ -9,6 +9,13 @@ function mockFetch() {
     if (url.includes('/feed')) {
       return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(emptyFeed) });
     }
+    if (url.includes('/videos')) {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ videos: [], next_cursor: null }),
+      });
+    }
     if (url.includes('/categories')) {
       return Promise.resolve({
         ok: true,
@@ -55,20 +62,24 @@ describe('App', () => {
     expect(
       reserved.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    for (const label of ['Feed', 'Em alta', 'Buscar', 'Favoritos', 'Config']) {
+    for (const label of ['Feed', 'Vídeos', 'Buscar', 'Favoritos', 'Config']) {
       expect(screen.getByRole('button', { name: new RegExp(label) })).toBeInTheDocument();
     }
   });
 
-  it('navega para "Em alta" e "Config" e o disclaimer continua visível', async () => {
+  it('navega para "Vídeos" e "Config" e o disclaimer continua visível', async () => {
     vi.stubGlobal('fetch', mockFetch());
     render(<App />);
     await waitFor(() => {
       expect(screen.getByText(/Projeto independente, sem vínculo oficial/)).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole('button', { name: /Em alta/ }));
+    // Etapa 3.7: a aba "Vídeos" substitui a "Em alta" na barra inferior.
+    expect(
+      screen.queryByRole('button', { name: /Em alta/ }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Vídeos/ }));
     await waitFor(() => {
-      expect(screen.getByText('Nada em alta por enquanto.')).toBeInTheDocument();
+      expect(screen.getByText(/Nenhum vídeo ainda/)).toBeInTheDocument();
     });
     expect(screen.getAllByText(/Projeto independente, sem vínculo oficial/).length).toBeGreaterThan(0);
 
