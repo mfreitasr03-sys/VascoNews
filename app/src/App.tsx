@@ -128,7 +128,7 @@ export function App() {
           <button
             key={t.id}
             type="button"
-            className={`tab-btn ${tab === t.id && !selected ? 'active' : '`}
+            className={`tab-btn ${tab === t.id && !selected ? 'active' : ''}`}
             aria-current={tab === t.id && !selected ? 'page' : undefined}
             onClick={() => {
               setSelected(null);
