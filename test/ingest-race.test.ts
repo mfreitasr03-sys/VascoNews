@@ -36,6 +36,7 @@ function ctxWith(poolQuery: (sql: string) => Promise<unknown>) {
     pool: { query: poolQuery } as never,
     categoryIds: new Map([['geral', 'cat-geral']]),
     sourceIds: new Map([['espn-futebol', 'src-espn-futebol']]),
+    retentionCutoff: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000),
   };
 }
 

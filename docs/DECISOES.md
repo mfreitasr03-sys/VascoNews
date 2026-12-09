@@ -267,21 +267,60 @@ agrupamento (um artigo pertence a no máximo 1 cluster na Etapa 1).
   atualizados e o resumo passou a ser lido no status.
 - `run_id` é um UUID gerado no servidor por rodada; não carrega segredo.
 
-## Trava contra execução dupla: advisory lock do Postgres
+## Trava contra execução dupla: LEASE na tabela ingest_lock
 
-- `pg_try_advisory_lock(20261208)` numa conexão dedicada do pool, retida
-  durante toda a rodada; soltar a conexão libera a trava. Escolhido em
-  vez de flag em memória porque (a) vale entre réplicas/instâncias que
-  compartilham o mesmo banco e (b) é session-level: se o processo morrer,
-  a sessão morre e a trava solta sozinha — sem estado órfão para limpar.
-- Além da trava de banco, há uma reserva síncrona em memória (`currentRun`
-  setado antes de qualquer `await`): sem ela, duas chamadas simultâneas
-  passariam juntas pela checagem enquanto a primeira aguardava o lock.
+- **Escolhido: lease com validade** (`db/migrations/004_ingest_lock.sql`,
+  tabela `ingest_lock`, uma linha id = 1, colunas `run_id`,
+  `started_at`, `locked_until`). Aquisição: UM `UPDATE` atômico —
+  `UPDATE ingest_lock SET run_id, started_at = now(), locked_until =
+  now() + lease WHERE id = 1 AND (locked_until IS NULL OR locked_until
+  < now()) RETURNING id`. Liberação explícita no fim da rodada:
+  `UPDATE ... SET run_id/locked_until = NULL WHERE id = 1 AND run_id =
+  <meu>` (só o dono solta o próprio lease). Sem transação aberta, sem
+  conexão retida, sem estado de sessão: funciona igual por pooler em
+  modo transação, conexão direta ou outro driver.
+- **Lease: 600s** (env `INGEST_LOCK_LEASE_SECONDS`, padrão 10 min),
+  ~5x a rodada mais longa medida (~121s). Se o processo morrer sem
+  liberar, o lease expira sozinho e a próxima rodada assume (no máximo
+  um intervalo de agendamento perdido). O relógio é o do Postgres nas
+  duas pontas (`now()` na aquisição e na expiração): sem skew relógio
+  app/banco. Risco residual documentado: uma rodada que ultrapasse o
+  lease (ex.: feeds travados > 10 min) permitiria uma segunda rodada
+  simultânea — o dedup (`ON CONFLICT`) torna a ingestão dupla benigna,
+  e o caso é improvável com a margem de 5x.
+- **Descartado (1): advisory lock** — `pg_try_advisory_lock(20261208)`
+  numa conexão dedicada, session-level. Produção usa Supabase no
+  Transaction pooler (porta 6543, modo transação): o pooler devolve a
+  sessão entre transações e o lock de sessão se perde silenciosamente.
+  **Provado** contra PgBouncer 1.24.1 local em modo transação
+  (2026-12-08): após `COMMIT` + devolução da sessão, outra conexão
+  pega o MESMO advisory lock; na conexão direta, com a sessão viva, a
+  segunda tentativa falha como esperado.
+- **Descartado (2): transação aberta com row lock** — `BEGIN` +
+  `SELECT ... FOR UPDATE NOWAIT` com a transação retida durante toda a
+  rodada (~2 min). Problemas: (a) prende uma das poucas conexões de
+  servidor do pooler (Supavisor: pool pequeno) em `idle in transaction`
+  — o estado perigoso: bloqueia VACUUM nas tabelas tocadas e nunca
+  volta sozinho; (b) se `idle_in_transaction_session_timeout` for
+  definido (o Supabase não publica um padrão para ele), a transação é
+  abortada no meio da rodada e o row lock é liberado SILENCIOSAMENTE
+  enquanto a rodada continua — o mesmo modo de falha silenciosa que
+  motivou trocar o advisory lock, reintroduzido por outro timeout;
+  (c) `statement_timeout` (role `postgres`: teto de 2 min no Supabase)
+  é NEUTRO entre os dois desenhos — os statements do lease e os da
+  trava por transação são todos < 1s; ele ameaça statements longos
+  dentro da rodada, que rodam noutras conexões de qualquer jeito. O
+  que decide é o risco da transação ociosa longa, não ele.
 - Segunda chamada com rodada em curso: **409** `{ error: 'ingestao em
-  andamento', run_id, started_at }`, sem iniciar outra execução. Se a
-  trava estiver com outra instância, o 409 vem sem `run_id` (desconhecido
-  neste processo). Teste: duas chamadas simultâneas resultam em 1
-  execução (202 + 409, `runIngest` chamado 1x).
+  andamento', run_id, started_at, locked_until }`, sem iniciar outra
+  execução. O 409 carrega o `run_id` do dono **inclusive de outra
+  instância** — o lease é dado confirmado, não estado de transação.
+  Teste: duas chamadas simultâneas resultam em 1 execução (202 + 409,
+  `runIngest` chamado 1x); lease detido noutra instância → 409 com o
+  `run_id` do dono; erro na rodada libera o lease (próximo POST aceito).
+- Além do lease, há uma reserva síncrona em memória (`currentRun`
+  setado antes de qualquer `await`): sem ela, duas chamadas simultâneas
+  passariam juntas pela checagem enquanto a primeira aguardava o lease.
 - A trava cobre só o POST /ingest. O worker (`src/worker.ts`) mantém a
   própria flag em memória e o CLI `ingest:once` não tem trava — fora do
   escopo desta PR; em produção a ingestão agendada é o POST /ingest via
@@ -346,6 +385,33 @@ agrupamento (um artigo pertence a no máximo 1 cluster na Etapa 1).
 - Banda 30–49: zona cinzenta entre o irrelevante claro (< 30) e o corte
   do feed (>= 50). Exposta em `GET /ingestion/status`
   (`review.needs_review`, best-effort: null se a migration 003 ainda não
-  rodou), em cada artigo de `GET /feed` e `GET /clusters/:id` (campo
-  `needs_review`) e no log de classificação (`classify_done.needsReview`
-  / `ingest_run_done.needs_review`).
+  rodou), em cada artigo de `GET /clusters/:id` (campo `needs_review`)
+  e no log de classificação (`classify_done.needsReview` /
+  `ingest_run_done.needs_review`).
+- **Fora do feed público por padrão (ordem do Marlon):** artigos
+  `needs_review` NÃO aparecem na resposta pública do `GET /feed` — nem
+  como representantes nem como membros de cluster. O filtro é no SQL do
+  feed (`CLUSTER_LIST_SQL_FEED`: agregado, representante e membros
+  excluem `COALESCE(sc.needs_review, false)`); clusters que ficam
+  vazios após o filtro somem do feed. O detalhe `GET /clusters/:id`
+  continua mostrando a flag (usa o SQL sem filtro) e a contagem
+  continua em `GET /ingestion/status`. Racional: o feed público só
+  mostra o que as regras decidiram com folga (>= 50); a zona cinzenta
+  aguarda revisão humana (ou o LLM) antes de ser exibida.
+
+## Ingestão ignora artigos anteriores à retenção (contadores honestos)
+
+- `storeArticle` (e o caminho dry-run) **não insere** artigos com
+  `published_at` anterior ao corte de retenção (`now() -
+  DATA_RETENTION_DAYS`, o mesmo predicado de `runRetention`):
+  status `too_old`, contador `skippedTooOld` por fonte e no resumo da
+  rodada. Motivo: antes, a rodada inseria 27 e a retenção removia 20 na
+  mesma rodada (backlog do Torcedores com `published_at` anterior a
+  08/11) — e o resumo dizia `inserted: 27`, contando o que não ficou.
+  Agora `inserted` reflete só o que ficou no banco.
+- `published_at` NULL nunca é cortado (a retenção também não o remove —
+  não dá para julgar a idade dele).
+- A retenção ao fim da rodada continua existindo: agora ela só remove
+  artigos que envelheceram ENTRE rodadas (inseridos numa rodada anterior
+  e hoje fora da janela). Não há mais remoção em massa do que a própria
+  rodada acabou de inserir.

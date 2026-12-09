@@ -8,14 +8,12 @@ const { fakePool, mockRunIngest } = vi.hoisted(() => {
   const fakePool = {
     query: async (sql: string) => {
       if (sql.includes('SELECT 1')) return { rows: [{ '?column?': 1 }] };
+      // Lease da ingestão (migration 004): o UPDATE atômico devolve a
+      // linha (rowCount 1 = lease adquirido).
+      if (sql.includes('UPDATE ingest_lock')) return { rows: [{ id: 1 }], rowCount: 1 };
+      if (sql.includes('FROM ingest_lock')) return { rows: [] };
       return { rows: [] };
     },
-    // Trava da ingestão (PR A): o servidor retém uma conexão dedicada
-    // com pg_try_advisory_lock durante a rodada.
-    connect: async () => ({
-      query: async () => ({ rows: [{ acquired: true }] }),
-      release: () => undefined,
-    }),
     on: () => undefined,
   };
   const mockRunIngest = vi.fn(async () => [
@@ -157,6 +155,7 @@ describe('POST /ingest com token (Etapa 3.5)', () => {
     expect(body.last_run.ingest.summary.duplicates).toBe(3);
     expect(body.last_run.ingest.summary.errors).toBe(0);
     expect(body.last_run.ingest.summary.skipped).toBe(1);
+    expect(body.last_run.ingest.summary.skippedTooOld).toBe(0);
     expect(body.last_run.ingest.sources).toHaveLength(2);
     expect(body.current_run).toBeNull();
   });

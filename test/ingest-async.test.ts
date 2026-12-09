@@ -1,5 +1,6 @@
 // ingest-async.test.ts — PR (A): POST /ingest assíncrono (202 imediato)
-// com trava contra execução dupla (advisory lock + reserva em memória).
+// com trava contra execução dupla (lease na tabela ingest_lock +
+// reserva em memória).
 //
 // A ingestão mockada dorme 400 ms: se o endpoint fosse síncrono, a
 // resposta levaria >= 400 ms. Aqui ela deve voltar em bem menos que isso,
@@ -11,12 +12,12 @@ const { fakePool, mockRunIngest, mockClassify } = vi.hoisted(() => {
   const fakePool = {
     query: async (sql: string) => {
       if (sql.includes('SELECT 1')) return { rows: [{ '?column?': 1 }] };
+      // Lease da ingestão (migration 004): o UPDATE atômico devolve a
+      // linha (rowCount 1 = lease adquirido); liberar é outro UPDATE.
+      if (sql.includes('UPDATE ingest_lock')) return { rows: [{ id: 1 }], rowCount: 1 };
+      if (sql.includes('FROM ingest_lock')) return { rows: [] };
       return { rows: [] };
     },
-    connect: async () => ({
-      query: async () => ({ rows: [{ acquired: true }] }),
-      release: () => undefined,
-    }),
     on: () => undefined,
   };
   const mockRunIngest = vi.fn(async () => {
@@ -121,6 +122,58 @@ describe('POST /ingest assíncrono + trava (PR A)', () => {
     const last = await waitForRun(accepted.json().run_id as string);
     expect(last.status).toBe('done');
     expect(mockClassify).toHaveBeenCalledTimes(1);
+  });
+
+  it('lease detido noutra instância → 409 com o run_id do dono, sem iniciar rodada', async () => {
+    // Simula outra instância com o lease: o UPDATE atômico afeta 0
+    // linhas e o SELECT do dono devolve o run_id dela. O 409 carrega
+    // esse run_id — o lease é dado confirmado, visível entre instâncias.
+    const holderRunId = '11111111-2222-3333-4444-555555555555';
+    const originalQuery = fakePool.query;
+    fakePool.query = async (sql: string) => {
+      if (sql.includes('UPDATE ingest_lock') && sql.includes('locked_until < now()')) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (sql.includes('FROM ingest_lock')) {
+        return {
+          rows: [
+            {
+              run_id: holderRunId,
+              started_at: '2026-12-08T20:00:00.000Z',
+              locked_until: '2026-12-08T20:10:00.000Z',
+            },
+          ],
+        };
+      }
+      return originalQuery(sql);
+    };
+    try {
+      const res = await app.inject({ method: 'POST', url: '/ingest', headers: HEADERS });
+      expect(res.statusCode).toBe(409);
+      expect(res.json().error).toMatch(/em andamento/i);
+      expect(res.json().run_id).toBe(holderRunId);
+      expect(mockRunIngest).not.toHaveBeenCalled();
+    } finally {
+      fakePool.query = originalQuery;
+    }
+    // A tentativa frustrada não deixou reserva presa: o próximo POST é aceito.
+    const after = await app.inject({ method: 'POST', url: '/ingest', headers: HEADERS });
+    expect(after.statusCode).toBe(202);
+    await waitForRun(after.json().run_id as string);
+  });
+
+  it('erro na rodada libera a trava: próximo POST é aceito', async () => {
+    mockRunIngest.mockRejectedValueOnce(new Error('falha simulada na coleta'));
+    const first = await app.inject({ method: 'POST', url: '/ingest', headers: HEADERS });
+    expect(first.statusCode).toBe(202);
+    const last = await waitForRun(first.json().run_id as string);
+    expect(last.status).toBe('error');
+    expect(last.error).toMatch(/falha simulada/);
+    const second = await app.inject({ method: 'POST', url: '/ingest', headers: HEADERS });
+    expect(second.statusCode).toBe(202);
+    expect(second.json().run_id).not.toBe(first.json().run_id);
+    await waitForRun(second.json().run_id as string);
+    expect(mockRunIngest).toHaveBeenCalledTimes(2);
   });
 
   it('enquanto roda, GET /ingestion/status mostra current_run', async () => {

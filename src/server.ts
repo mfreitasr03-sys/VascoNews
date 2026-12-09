@@ -14,7 +14,6 @@ import { loadIntelligenceConfig } from './intelligence/config.js';
 import { runIngest, type IngestStats } from './ingest/run.js';
 import { classifyUnscored } from './intelligence/run.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
-import type pg from 'pg';
 
 export const DISCLAIMER =
   'Projeto independente, sem vinculo oficial com o Club de Regatas Vasco da Gama';
@@ -168,18 +167,56 @@ app.get('/health', async () => {
 // (last_run). É o que o agendador externo chama a cada 10 min em produção
 // (não há worker gratuito no Render — ver docs/DEPLOY.md).
 //
-// Trava contra execução dupla: advisory lock do Postgres
-// (pg_try_advisory_lock, chave fixa abaixo), numa conexão dedicada que
-// fica retida durante toda a rodada. Session-level: se o processo morrer,
-// a sessão morre e a trava solta sozinha; e vale entre réplicas ou
-// instâncias que compartilham o mesmo banco — uma flag em memória só
-// valeria dentro deste processo. Se já houver rodada em curso (neste
-// processo ou noutro), a nova chamada responde 409 sem iniciar outra.
+// Trava contra execução dupla: LEASE na tabela ingest_lock (migration
+// 004, uma única linha id = 1, com run_id + locked_until). A aquisição é
+// UM statement atômico — UPDATE ... WHERE locked_until IS NULL OR
+// locked_until < now() — sem transação aberta e sem conexão retida:
+// o lease é dado confirmado no banco, visível a todas as instâncias.
+// No fim da rodada, liberação explícita (UPDATE ... WHERE run_id = o
+// meu, para nunca soltar o lease de outro dono); se o processo morrer
+// sem liberar, o lease expira sozinho em INGEST_LOCK_LEASE_SECONDS
+// (padrão 600s) e a próxima rodada assume. Se já houver rodada em curso
+// (neste processo ou noutro), a nova chamada responde 409 com o run_id
+// da rodada em curso — inclusive de outra instância, porque o lease é
+// dado confirmado, não estado de transação.
+//
+// POR QUE LEASE, E NÃO TRANSAÇÃO ABERTA (row lock FOR UPDATE)?
+// A alternativa era BEGIN + SELECT ... FOR UPDATE NOWAIT com a transação
+// aberta durante toda a rodada (~2 min). Ela foi descartada:
+//   - Uma transação ociosa por ~2 min prende uma das poucas conexões de
+//     servidor do pooler (Supavisor: pool pequeno, 15–60 slots conforme
+//     o plano) e é o estado "idle in transaction", o perigoso: bloqueia
+//     VACUUM nas tabelas tocadas e nunca volta sozinho.
+//   - Se idle_in_transaction_session_timeout for definido (o Supabase não
+//     publica um padrão para ele), a transação é abortada no meio da
+//     rodada e o row lock é liberado SILENCIOSAMENTE enquanto a rodada
+//     continua — o mesmo modo de falha silenciosa que motivou trocar o
+//     advisory lock, reintroduzido por outro timeout. O lease não tem
+//     perda silenciosa: o estado é dado explícito, com validade visível.
+//   - statement_timeout (role postgres: teto de 2 min no Supabase) não
+//     ameaça os statements curtos do lease nem os da trava por
+//     transação — é neutro entre os dois desenhos; o que decide é o
+//     risco da transação ociosa longa, não ele.
+// O advisory lock de sessão anterior (pg_try_advisory_lock) NÃO é seguro
+// no pooler em modo transação (porta 6543): provado contra PgBouncer
+// 1.24.1 local — após COMMIT + devolução da sessão, outra conexão pega
+// o MESMO lock (ver ETAPA3-5-VERIFICACAO.md, ajuste da trava).
+// O lease funciona igual por pooler, conexão direta ou outro driver:
+// não depende de estado de sessão nenhum. Ver docs/DECISOES.md.
 // ---------------------------------------------------------------------------
 
-// Chave fixa do advisory lock da ingestão (bigint; qualquer valor serve,
-// desde que único neste banco — nenhum outro lock usa este número).
-const INGEST_ADVISORY_LOCK_KEY = 20261208;
+// Id da única linha da trava em ingest_lock (migration 004).
+const INGEST_LOCK_ID = 1;
+
+// Validade do lease em segundos (env INGEST_LOCK_LEASE_SECONDS, padrão
+// 600 = 10 min). Margem ~5x sobre a rodada mais longa medida (~121s):
+// uma rodada lenta nunca deveria ver o lease expirar no meio; se
+// expirar, uma segunda rodada pode começar — o dedup (ON CONFLICT) torna
+// a ingestão dupla benigna, e o caso fica registrado no log/decisão.
+function ingestLockLeaseSeconds(): number {
+  const raw = Number.parseInt(process.env.INGEST_LOCK_LEASE_SECONDS ?? '', 10);
+  return Number.isFinite(raw) && raw > 0 ? raw : 600;
+}
 
 interface IngestRunRecord {
   run_id: string;
@@ -192,27 +229,76 @@ interface IngestRunRecord {
 }
 
 // Rodada em curso NESTE processo (atalho rápido; a trava de verdade é o
-// advisory lock no banco). lastRun guarda o resumo da última rodada
+// lease no banco). lastRun guarda o resumo da última rodada
 // terminada, para GET /ingestion/status.
 let currentRun: { runId: string; startedAt: string } | null = null;
 let lastRun: IngestRunRecord | null = null;
 
-/** Tenta o advisory lock; devolve a conexão dedicada (retida na rodada) ou null. */
-async function tryAcquireIngestLock(): Promise<pg.PoolClient | null> {
-  const client = await pool.connect();
-  const { rows } = await client.query<{ acquired: boolean }>(
-    'SELECT pg_try_advisory_lock($1) AS acquired',
-    [INGEST_ADVISORY_LOCK_KEY],
+interface IngestLockHolder {
+  run_id: string | null;
+  started_at: string | null;
+  locked_until: string | null;
+}
+
+type LockAcquireResult =
+  | { acquired: true }
+  | { acquired: false; holder: IngestLockHolder | null };
+
+/**
+ * Tenta o lease da ingestão: UM UPDATE atômico (sem transação aberta).
+ * A condição `locked_until IS NULL OR locked_until < now()` faz a
+ * aquisição e a retomada de lease expirado no mesmo statement — duas
+ * aquisições simultâneas não conseguem ganhar a mesma linha (o UPDATE
+ * é atômico por linha). `now()` é o relógio do Postgres nas duas
+ * pontas (aquisição e expiração), então não há skew relógio app/banco.
+ * Se a linha da trava não existir (migration 004 não aplicada), o
+ * UPDATE afeta 0 linhas e o SELECT do dono volta vazio: lança erro em
+ * vez de fingir que travou — o handler responde 500.
+ */
+async function tryAcquireIngestLock(runId: string): Promise<LockAcquireResult> {
+  const leaseSeconds = ingestLockLeaseSeconds();
+  const acquired = await pool.query<{ id: number }>(
+    `UPDATE ingest_lock
+        SET run_id = $1, started_at = now(),
+            locked_until = now() + ($2 || ' seconds')::interval,
+            updated_at = now()
+      WHERE id = $3 AND (locked_until IS NULL OR locked_until < now())
+      RETURNING id`,
+    [runId, String(leaseSeconds), INGEST_LOCK_ID],
   );
-  if (rows[0]?.acquired) return client;
-  client.release();
-  return null;
+  if ((acquired.rowCount ?? 0) > 0) return { acquired: true };
+  const { rows } = await pool.query<IngestLockHolder>(
+    'SELECT run_id, started_at, locked_until FROM ingest_lock WHERE id = $1',
+    [INGEST_LOCK_ID],
+  );
+  if (rows.length === 0) {
+    throw new Error('ingest_lock sem linha 1: rode a migration 004');
+  }
+  return { acquired: false, holder: rows[0] };
+}
+
+/**
+ * Libera o lease — só se eu ainda for o dono (WHERE run_id = $1): se
+ * o meu lease expirou e outro dono assumiu, não toco no lease dele.
+ * Sempre chamada no finally da rodada, com erro ou sem.
+ */
+async function releaseIngestLock(runId: string): Promise<void> {
+  try {
+    await pool.query(
+      `UPDATE ingest_lock
+          SET run_id = NULL, started_at = NULL, locked_until = NULL,
+              updated_at = now()
+        WHERE id = $1 AND run_id = $2`,
+      [INGEST_LOCK_ID, runId],
+    );
+  } catch (err) {
+    app.log.error({ err, msg: 'ingest_lock_release_error', run_id: runId });
+  }
 }
 
 async function runIngestInBackground(
   runId: string,
   startedAt: string,
-  lockClient: pg.PoolClient,
 ): Promise<void> {
   try {
     const results = await runIngest({ dryRun: false });
@@ -256,8 +342,9 @@ async function runIngestInBackground(
     };
   } finally {
     if (currentRun?.runId === runId) currentRun = null;
-    // Soltar a conexão dedicada libera o advisory lock.
-    lockClient.release();
+    // Liberação explícita do lease (só se eu ainda for o dono). Se o
+    // processo morrer antes daqui, o lease expira sozinho.
+    await releaseIngestLock(runId);
   }
 }
 
@@ -279,27 +366,35 @@ async function handleIngest(request: FastifyRequest, reply: FastifyReply) {
   }
   // Reserva SÍNCRONA antes de qualquer await: sem ela, duas chamadas
   // simultâneas passariam juntas pela checagem acima enquanto a primeira
-  // aguardava o advisory lock. A trava de verdade continua sendo o
-  // advisory lock (vale entre processos); esta reserva só ordena as
-  // chamadas dentro deste processo.
+  // aguardava o lease. A trava de verdade continua sendo o lease no
+  // banco (vale entre processos); esta reserva só ordena as chamadas
+  // dentro deste processo.
   const runId = randomUUID();
   const startedAt = new Date().toISOString();
   currentRun = { runId, startedAt };
-  let lockClient: pg.PoolClient | null;
+  let acquired: LockAcquireResult;
   try {
-    lockClient = await tryAcquireIngestLock();
+    acquired = await tryAcquireIngestLock(runId);
   } catch (err) {
     currentRun = null;
     request.log.error({ err, msg: 'ingest_lock_error' });
     return reply.code(500).send({ error: 'falha ao travar ingestao' });
   }
-  if (!lockClient) {
-    // Outra instância/processo pegou a trava entre a checagem em memória
-    // e o advisory lock: há rodada em curso, sem iniciar outra.
+  if (!acquired.acquired) {
+    // Outra instância/processo detém o lease entre a checagem em memória
+    // e a aquisição: há rodada em curso, sem iniciar outra. O lease é
+    // dado confirmado, então o 409 carrega o run_id do dono — inclusive
+    // de outra instância.
     currentRun = null;
-    return reply.code(409).send({ error: 'ingestao em andamento' });
+    const holder = acquired.holder;
+    return reply.code(409).send({
+      error: 'ingestao em andamento',
+      ...(holder?.run_id ? { run_id: holder.run_id } : {}),
+      ...(holder?.started_at ? { started_at: holder.started_at } : {}),
+      ...(holder?.locked_until ? { locked_until: holder.locked_until } : {}),
+    });
   }
-  void runIngestInBackground(runId, startedAt, lockClient);
+  void runIngestInBackground(runId, startedAt);
   return reply.code(202).send({
     ok: true,
     status: 'accepted',
@@ -332,10 +427,12 @@ export function summarizeIngest(results: IngestStats[]) {
       duplicatesUrl: acc.duplicatesUrl + r.duplicatesUrl,
       duplicatesTitle: acc.duplicatesTitle + r.duplicatesTitle,
       clustered: acc.clustered + r.clustered,
+      // ?? 0: mocks antigos de runIngest (testes) não têm o campo.
+      skippedTooOld: acc.skippedTooOld + (r.skippedTooOld ?? 0),
       errors: acc.errors + (r.error ? 1 : 0),
       skipped: acc.skipped + (r.skipped ? 1 : 0),
     }),
-    { fetched: 0, inserted: 0, duplicates: 0, duplicatesUrl: 0, duplicatesTitle: 0, clustered: 0, errors: 0, skipped: 0 },
+    { fetched: 0, inserted: 0, duplicates: 0, duplicatesUrl: 0, duplicatesTitle: 0, clustered: 0, skippedTooOld: 0, errors: 0, skipped: 0 },
   );
   return { summary, sources: results };
 }
@@ -531,6 +628,10 @@ app.get('/api/articles/:id/related', async (request, reply) => {
 // Só entram clusters cuja maior relevância >= corte configurável
 // (config/relevance.json: feed_cutoff). Artigos abaixo do corte ficam
 // ocultos no feed, mas NÃO são apagados — continuam em /articles.
+// Artigos needs_review (score 30–49) NÃO entram no feed público — nem
+// como representantes nem como membros; clusters que ficam vazios após
+// o filtro somem do feed. A flag continua em GET /ingestion/status
+// (contagem), em GET /clusters/:id e nos logs.
 // Filtro: ?category=<slug> (categoria principal do representante).
 // ---------------------------------------------------------------------------
 
@@ -598,6 +699,38 @@ const CLUSTER_LIST_SQL = `
        LIMIT 1
     ) rep ON true`;
 
+// Variante do feed público: artigos needs_review (score 30–49) NÃO entram
+// — nem no agregado (max_relevance / latest_published_at), nem como
+// representante. Um cluster só com needs_review some do feed (não há
+// agregado para ele). GET /clusters/:id usa a variante sem filtro:
+// o detalhe continua mostrando a flag needs_review por artigo.
+const CLUSTER_LIST_SQL_FEED = `
+  SELECT c.id, c.title, c.summary,
+         agg.latest_published_at, agg.max_relevance,
+         rep.article_id AS rep_article_id, rep.primary_category AS rep_category
+    FROM clusters c
+    JOIN (
+      SELECT ac.cluster_id,
+             MAX(a.published_at) AS latest_published_at,
+             MAX(COALESCE(sc.relevance_score, 0)) AS max_relevance
+        FROM article_clusters ac
+        JOIN articles a ON a.id = ac.article_id
+        LEFT JOIN article_scores sc ON sc.article_id = a.id
+       WHERE NOT COALESCE(sc.needs_review, false)
+       GROUP BY ac.cluster_id
+    ) agg ON agg.cluster_id = c.id
+    JOIN LATERAL (
+      SELECT a.id AS article_id, sc.primary_category
+        FROM article_clusters ac2
+        JOIN articles a ON a.id = ac2.article_id
+        LEFT JOIN article_scores sc ON sc.article_id = a.id
+       WHERE ac2.cluster_id = c.id
+         AND NOT COALESCE(sc.needs_review, false)
+       ORDER BY COALESCE(sc.relevance_score, 0) DESC,
+                a.published_at ASC NULLS LAST, a.id ASC
+       LIMIT 1
+    ) rep ON true`;
+
 async function listFeed(request: FastifyRequest, reply: FastifyReply) {
   const query = request.query as Record<string, string | undefined>;
   const limit = Math.min(Math.max(Number.parseInt(query.limit ?? '20', 10) || 20, 1), 100);
@@ -622,7 +755,7 @@ async function listFeed(request: FastifyRequest, reply: FastifyReply) {
   }
   params.push(limit + 1);
   const { rows } = await pool.query<ClusterCardRow>(
-    `${CLUSTER_LIST_SQL} WHERE ${where.join(' AND ')}
+    `${CLUSTER_LIST_SQL_FEED} WHERE ${where.join(' AND ')}
      ORDER BY agg.latest_published_at DESC NULLS LAST, agg.max_relevance DESC, c.id DESC
      LIMIT $${params.length}`,
     params,
@@ -636,9 +769,13 @@ async function listFeed(request: FastifyRequest, reply: FastifyReply) {
       `${ARTICLE_SELECT_WITH_SCORE}
         JOIN article_clusters acl ON acl.article_id = a.id
        WHERE acl.cluster_id = $1
+         AND NOT COALESCE(sc.needs_review, false)
        ORDER BY COALESCE(sc.relevance_score, 0) DESC, a.published_at DESC NULLS LAST`,
       [row.id],
     );
+    // Defesa: se o filtro esvaziou o cluster, ele some do feed (o
+    // agregado filtrado já garante isso; aqui é só cinturão duplo).
+    if (members.length === 0) continue;
     const rep = members.find((m) => m.id === row.rep_article_id) ?? members[0];
     const sources = [...new Map(members.map((m) => [m.source_slug, { slug: m.source_slug, name: m.source_name }])).values()];
     clusters.push({

@@ -92,6 +92,7 @@ function ctxWith(pool: unknown) {
     pool: pool as never,
     categoryIds: new Map([['geral', 'cat-geral']]),
     sourceIds: new Map([['vasco-noticias', 'src-vasco-noticias']]),
+    retentionCutoff: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000),
   };
 }
 
@@ -152,6 +153,39 @@ describe('storeArticle — cluster de 1', () => {
     expect(second.clusterId).not.toBe(first.clusterId);
     expect(clusters).toHaveLength(2);
     expect(links).toHaveLength(2);
+  });
+});
+
+describe('storeArticle — corte de retenção na inserção', () => {
+  it('artigo anterior ao corte (40 dias) NÃO é inserido: too_old, sem INSERT', async () => {
+    const { pool, articles, clusters } = makeFakePool();
+    const ctx = ctxWith(pool);
+    const old = makeArticle('f'.repeat(64), 'Vasco vence o Flamengo por 2 a 0 em São Januário');
+    old.publishedAt = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+    const res = await storeArticle(ctx, source, old);
+    expect(res.status).toBe('too_old');
+    expect(articles).toHaveLength(0);
+    expect(clusters).toHaveLength(0);
+  });
+
+  it('artigo exatamente no limite (29 dias) é inserido', async () => {
+    const { pool, articles } = makeFakePool();
+    const ctx = ctxWith(pool);
+    const fresh = makeArticle('0'.repeat(64), 'Vasco vence o Flamengo por 2 a 0 em São Januário');
+    fresh.publishedAt = new Date(Date.now() - 29 * 24 * 60 * 60 * 1000);
+    const res = await storeArticle(ctx, source, fresh);
+    expect(res.status).toBe('inserted');
+    expect(articles).toHaveLength(1);
+  });
+
+  it('published_at NULL não é cortado (a retenção também não o remove)', async () => {
+    const { pool, articles } = makeFakePool();
+    const ctx = ctxWith(pool);
+    const noDate = makeArticle('1'.repeat(64), 'Vasco vence o Flamengo por 2 a 0 em São Januário');
+    noDate.publishedAt = null;
+    const res = await storeArticle(ctx, source, noDate);
+    expect(res.status).toBe('inserted');
+    expect(articles).toHaveLength(1);
   });
 });
 
