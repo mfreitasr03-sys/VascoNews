@@ -58,7 +58,7 @@ export function loadConfig(): AppConfig {
   return {
     databaseUrl:
       process.env.DATABASE_URL ??
-      'postgres://vasco:vasco@localhost:5432/vasco_news',
+      'postgres://vasco:CHANGE_ME@localhost:5432/vasco_news',
     redisUrl: process.env.REDIS_URL,
     port: envInt('PORT', 3000),
     youtubeApiKey: process.env.YOUTUBE_API_KEY || undefined,

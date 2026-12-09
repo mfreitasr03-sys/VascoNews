@@ -85,8 +85,8 @@ Authorization: Bearer <INGEST_TOKEN>
   local) chama `runIngest` direto; o agendador externo chama `POST
   /ingest`, que chama o mesmo `runIngest`. Sem token, o agendador não
   consegue disparar nada — guarde o token só no agendador e no provedor.
-- Verificação local (Etapa 3.5): `ETAPA3-5-LOGS/ingest-endpoint.log`
-  (curl com e sem token contra o backend local).
+- Verificação local (Etapa 3.5): log de `ingest-endpoint` (removido do
+  repositório na limpeza; curl com e sem token contra o backend local).
 
 ## Retenção de dados — DATA_RETENTION_DAYS (Etapa 3.5)
 
@@ -112,8 +112,9 @@ Authorization: Bearer <INGEST_TOKEN>
   rode — acoplada à rodada, ela funciona no worker, no `POST /ingest` e
   no CLI, sem depender de nenhum agendador extra. O custo é um DELETE
   por rodada sobre o índice de `published_at`.
-- Verificação local (Etapa 3.5): `ETAPA3-5-LOGS/retencao.log` (3 artigos
-  de teste com 40 dias foram removidos; o banco voltou ao estado anterior).
+- Verificação local (Etapa 3.5): log de `retencao` (removido do
+  repositório na limpeza; 3 artigos de teste com 40 dias foram removidos;
+  o banco voltou ao estado anterior).
 
 Frontend (`app/.env`, em tempo de build):
 - `VITE_API_URL` — URL pública da API (ex.: `https://vasco-news-api.onrender.com`)
@@ -323,7 +324,8 @@ opção honesta — com essa limitação explícita.
   → sobra 78h. Vale para **1 único web service**; 2 serviços acordados
   (API + worker) precisariam de 1.440–1.488h/mês e NÃO cabem — por isso
   o worker saiu do `render.yaml` e a ingestão é via `POST /ingest`.
-  Detalhe em `ETAPA3-5-LOGS/precos-oficiais.md`.
+  Detalhe nos preços oficiais verificados na Etapa 3.5 (arquivo removido
+  do repositório na limpeza).
 
 ## Passo a passo do deploy (a executar SÓ após aprovação da hospedagem)
 

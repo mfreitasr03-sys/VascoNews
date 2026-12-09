@@ -5,7 +5,7 @@ import { loadConfig } from '../src/config.js';
 // Etapa 3.5 — retenção (DATA_RETENTION_DAYS, padrão 30).
 // O pool aqui é falso: registra as queries e devolve rowCounts fixos por
 // tabela, para provar a ordem e o corte sem banco real. A prova contra o
-// banco local está em ETAPA3-5-LOGS/retencao.log.
+// banco local (log da época removido do repositório na limpeza).
 
 function makeFakePool() {
   const queries: Array<{ sql: string; params: unknown[] }> = [];

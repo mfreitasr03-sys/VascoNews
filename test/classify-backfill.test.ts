@@ -14,7 +14,7 @@ import pg from 'pg';
 import { classifyUnscored } from '../src/intelligence/run.js';
 
 const DATABASE_URL =
-  process.env.DATABASE_URL ?? 'postgres://vasco:vasco@localhost:5432/vasco_news';
+  process.env.DATABASE_URL ?? 'postgres://vasco:CHANGE_ME@localhost:5432/vasco_news';
 
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
