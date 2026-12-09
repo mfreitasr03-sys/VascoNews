@@ -19,7 +19,7 @@ export function ClusterCard({ cluster, isFavorite, onToggleFavorite, onOpen }: P
 
   return (
     <article className="card" aria-label={cluster.title}>
-      {image && (
+      {image ? (
         <button
           type="button"
           className="card-thumb-btn"
@@ -33,6 +33,17 @@ export function ClusterCard({ cluster, isFavorite, onToggleFavorite, onOpen }: P
             loading="lazy"
             onError={() => setImgBroken(true)}
           />
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="card-thumb-btn"
+          onClick={() => onOpen(cluster)}
+          aria-label={`Abrir detalhe: ${cluster.title}`}
+        >
+          <div className="card-thumb-fallback" aria-hidden="true">
+            <span>{categoryLabel(cluster.primary_category)}</span>
+          </div>
         </button>
       )}
       <div className="card-body">
@@ -66,7 +77,7 @@ export function ClusterCard({ cluster, isFavorite, onToggleFavorite, onOpen }: P
               target="_blank"
               rel="noopener noreferrer"
             >
-              Ler na fonte original
+              Ler na fonte
             </a>
           )}
           <button
