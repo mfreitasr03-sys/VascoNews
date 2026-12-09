@@ -814,36 +814,42 @@ const CLUSTER_LIST_SQL = `
 // Variante do feed público: artigos needs_review (score 30–49) NÃO entram
 // — nem no agregado (max_relevance / latest_published_at), nem como
 // representante. Um cluster só com needs_review some do feed (não há
-// agregado para ele). GET /clusters/:id usa a variante sem filtro:
-// o detalhe continua mostrando a flag needs_review por artigo.
-const CLUSTER_LIST_SQL_FEED = `
-  SELECT c.id, c.title, c.summary,
-         agg.latest_published_at, agg.max_relevance,
-         rep.article_id AS rep_article_id, rep.primary_category AS rep_category
-    FROM clusters c
-    JOIN (
-      SELECT ac.cluster_id,
-             MAX(a.published_at) AS latest_published_at,
-             MAX(COALESCE(sc.relevance_score, 0)) AS max_relevance
-        FROM article_clusters ac
-        JOIN articles a ON a.id = ac.article_id
-        LEFT JOIN article_scores sc ON sc.article_id = a.id
-       WHERE NOT COALESCE(sc.needs_review, false)
-         AND ${ARTICLE_NOT_TAKEN_DOWN_SQL}
-       GROUP BY ac.cluster_id
-    ) agg ON agg.cluster_id = c.id
-    JOIN LATERAL (
-      SELECT a.id AS article_id, sc.primary_category
-        FROM article_clusters ac2
-        JOIN articles a ON a.id = ac2.article_id
-        LEFT JOIN article_scores sc ON sc.article_id = a.id
-       WHERE ac2.cluster_id = c.id
-         AND NOT COALESCE(sc.needs_review, false)
-         AND ${ARTICLE_NOT_TAKEN_DOWN_SQL}
-       ORDER BY COALESCE(sc.relevance_score, 0) DESC,
-                a.published_at ASC NULLS LAST, a.id ASC
-       LIMIT 1
-    ) rep ON true`;
+// linha no `ranked` para ele). GET /clusters/:id usa a variante sem
+// filtro: o detalhe continua mostrando a flag needs_review por artigo.
+//
+// P0-B3: a query de lista não roda mais o LATERAL do representante
+// para todos os clusters antes do LIMIT (na medição, o LATERAL
+// executava 1x por cluster com score >= corte, mesmo com limit=1).
+// Uma única varredura calcula agregado + representante (ROW_NUMBER)
+// por cluster; o ORDER BY ... LIMIT roda sobre ela e só as linhas
+// da página saem. Semântica idêntica à anterior: mesmo representante
+// (score DESC, published_at ASC, id ASC), mesmo corte, mesmo filtro
+// de categoria antes do LIMIT, mesmo cursor. O WHERE dinâmico e o
+// LIMIT entram no CTE `page` (ver listFeed).
+const CLUSTER_LIST_SQL_FEED_HEAD = `
+  WITH ranked AS (
+    SELECT ac.cluster_id,
+           a.id AS article_id, sc.primary_category,
+           MAX(a.published_at) OVER (PARTITION BY ac.cluster_id) AS latest_published_at,
+           MAX(COALESCE(sc.relevance_score, 0)) OVER (PARTITION BY ac.cluster_id) AS max_relevance,
+           ROW_NUMBER() OVER (
+             PARTITION BY ac.cluster_id
+             ORDER BY COALESCE(sc.relevance_score, 0) DESC,
+                      a.published_at ASC NULLS LAST, a.id ASC
+           ) AS rn
+      FROM article_clusters ac
+      JOIN articles a ON a.id = ac.article_id
+      LEFT JOIN article_scores sc ON sc.article_id = a.id
+     WHERE NOT COALESCE(sc.needs_review, false)
+       AND ${ARTICLE_NOT_TAKEN_DOWN_SQL}
+  ),
+  page AS (
+    SELECT c.id, c.title, c.summary,
+           r.latest_published_at, r.max_relevance,
+           r.article_id AS rep_article_id, r.primary_category AS rep_category
+      FROM clusters c
+      JOIN ranked r ON r.cluster_id = c.id AND r.rn = 1
+     WHERE `;
 
 async function listFeed(request: FastifyRequest, reply: FastifyReply) {
   const query = request.query as Record<string, string | undefined>;
@@ -868,41 +874,78 @@ async function listFeed(request: FastifyRequest, reply: FastifyReply) {
     return JSON.parse(cached) as unknown;
   }
 
-  const where: string[] = ['agg.max_relevance >= $1'];
+  const where: string[] = ['r.max_relevance >= $1'];
   const params: unknown[] = [cutoff];
   if (category) {
     params.push(category);
-    where.push(`rep.primary_category = $${params.length}`);
+    where.push(`r.primary_category = $${params.length}`);
   }
   if (cursor) {
     params.push(cursor.latestPublishedAt, cursor.maxRelevance, cursor.id);
     where.push(
-      `(agg.latest_published_at, agg.max_relevance, c.id) < ($${params.length - 2}, $${params.length - 1}, $${params.length})`,
+      `(r.latest_published_at, r.max_relevance, c.id) < ($${params.length - 2}, $${params.length - 1}, $${params.length})`,
     );
   }
   params.push(limit + 1);
+  // P0-B3: o WHERE e o LIMIT vivem dentro do CTE `page` — o
+  // representante já vem da varredura única do `ranked`, então o
+  // SELECT externo só reordena as linhas da página.
   const { rows } = await pool.query<ClusterCardRow>(
-    `${CLUSTER_LIST_SQL_FEED} WHERE ${where.join(' AND ')}
-     ORDER BY agg.latest_published_at DESC NULLS LAST, agg.max_relevance DESC, c.id DESC
-     LIMIT $${params.length}`,
+    `${CLUSTER_LIST_SQL_FEED_HEAD}${where.join(' AND ')}
+     ORDER BY r.latest_published_at DESC NULLS LAST, r.max_relevance DESC, c.id DESC
+     LIMIT $${params.length}
+    )
+    SELECT p.id, p.title, p.summary,
+           p.latest_published_at, p.max_relevance,
+           p.rep_article_id, p.rep_category
+      FROM page p
+     ORDER BY p.latest_published_at DESC NULLS LAST, p.max_relevance DESC, p.id DESC`,
     params,
   );
 
   const hasMore = rows.length > limit;
   const page = hasMore ? rows.slice(0, limit) : rows;
+
+  // P0-B2: os membros da página inteira vêm numa única query
+  // (antes: 1 query por cluster, em await sequencial — ~175 ms por
+  // cluster em produção). O cluster de cada linha vem em
+  // member_cluster_id; o agrupamento em memória preserva a ordem
+  // por cluster (score DESC, published_at DESC). O EXISTS evita
+  // multiplicar a linha caso um artigo venha a pertencer a mais de
+  // um cluster (o vínculo é 1:1 por construção, mas a query fica
+  // correta mesmo se isso mudar). Página vazia não consulta.
+  const membersByCluster = new Map<string, ClusterMemberRow[]>();
+  if (page.length > 0) {
+    const { rows: memberRows } = await pool.query<
+      ClusterMemberRow & { member_cluster_id: string }
+    >(
+      `SELECT m.*, acl.cluster_id AS member_cluster_id
+         FROM (
+           ${ARTICLE_SELECT_WITH_SCORE}
+          WHERE EXISTS (
+            SELECT 1 FROM article_clusters acl0
+             WHERE acl0.article_id = a.id AND acl0.cluster_id = ANY($1)
+          )
+            AND NOT COALESCE(sc.needs_review, false)
+            AND ${ARTICLE_NOT_TAKEN_DOWN_SQL}
+         ) m
+         JOIN article_clusters acl ON acl.article_id = m.id
+        WHERE acl.cluster_id = ANY($1)
+        ORDER BY acl.cluster_id, m.relevance_score DESC, m.published_at DESC NULLS LAST`,
+      [page.map((r) => r.id)],
+    );
+    for (const m of memberRows) {
+      const list = membersByCluster.get(m.member_cluster_id);
+      if (list) list.push(m);
+      else membersByCluster.set(m.member_cluster_id, [m]);
+    }
+  }
+
   const clusters = [];
   for (const row of page) {
-    const { rows: members } = await pool.query<ClusterMemberRow>(
-      `${ARTICLE_SELECT_WITH_SCORE}
-        JOIN article_clusters acl ON acl.article_id = a.id
-       WHERE acl.cluster_id = $1
-         AND NOT COALESCE(sc.needs_review, false)
-         AND ${ARTICLE_NOT_TAKEN_DOWN_SQL}
-       ORDER BY COALESCE(sc.relevance_score, 0) DESC, a.published_at DESC NULLS LAST`,
-      [row.id],
-    );
     // Defesa: se o filtro esvaziou o cluster, ele some do feed (o
     // agregado filtrado já garante isso; aqui é só cinturão duplo).
+    const members = membersByCluster.get(row.id) ?? [];
     if (members.length === 0) continue;
     const rep = members.find((m) => m.id === row.rep_article_id) ?? members[0];
     const sources = [...new Map(members.map((m) => [m.source_slug, { slug: m.source_slug, name: m.source_name }])).values()];
