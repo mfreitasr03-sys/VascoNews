@@ -1,8 +1,0 @@
-
-> vasco-news@0.1.0 cluster
-> tsx src/intelligence/run.ts --cluster-only
-
-{"ts":"2026-12-08T14:13:21.167Z","level":"warn","msg":"llm_sem_chave","detail":"ANTHROPIC_API_KEY ausente: segue so com regras"}
-{"ts":"2026-12-08T14:13:21.168Z","level":"info","msg":"etapa2_start","llm":"none (sem chave, regras apenas)","args":{"limit":0,"force":false,"llmMode":"auto","clusterOnly":true,"noCluster":false}}
-{"ts":"2026-12-08T14:13:21.662Z","level":"info","msg":"cluster_computed","articles":318,"clusters":301,"multi":14}
-{"ts":"2026-12-08T14:13:21.805Z","level":"info","msg":"cluster_done","clusters":301,"articles":318,"multi":14}
