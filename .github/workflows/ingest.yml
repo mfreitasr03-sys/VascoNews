@@ -9,7 +9,7 @@ name: Ingest (Vasco News)
     # Repositorio PUBLICO: 6 execucoes/hora, minutos ilimitados no GitHub Actions.
     # Se o repositorio virar PRIVADO, trocar a linha abaixo por:
     #   - cron: "7,37 * * * *"
-    - cron: "2,12,22,32,42,52 * * * *"
+    - cron: "3,13,23,33,43,53 * * * *"
   workflow_dispatch:
     inputs:
       acao:
