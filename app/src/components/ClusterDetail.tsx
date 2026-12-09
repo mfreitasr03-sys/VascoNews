@@ -9,9 +9,11 @@ import type {
 import { categoryLabel } from '../types';
 import { formatFullDate, formatRelative } from '../lib/format';
 import { SkeletonList } from './Skeleton';
+import { ArticleFullText } from './ArticleFullText';
 
 // Detalhe do cluster: resumo + todos os artigos (fontes) do mesmo fato.
-// Cada artigo tem seu próprio link "Ler na fonte".
+// Cada artigo tem seu próprio link "Ler na fonte original" e, quando houver
+// texto completo (Etapa 3.8), o botão "Ler matéria completa".
 export function ClusterDetail({
   cluster,
   onClose,
@@ -87,19 +89,17 @@ export function ClusterDetail({
         {articles.map((a) => (
           <li key={a.id} className="detail-item">
             <p className="detail-item-title">{a.title}</p>
-            {a.excerpt ? <p className="detail-item-excerpt">{a.excerpt}</p> : null}
             <p className="detail-item-meta">
               {a.source.name} · {formatFullDate(a.published_at)}
               {a.relevance !== null ? ` · Relevância ${a.relevance}` : ''}
             </p>
-            <a
-              className="btn btn-primary"
-              href={a.url}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Ler na fonte
-            </a>
+            <ArticleFullText
+              articleId={a.id}
+              url={a.url}
+              sourceName={a.source.name}
+              publishedAt={a.published_at}
+              excerpt={a.excerpt}
+            />
           </li>
         ))}
       </ul>
