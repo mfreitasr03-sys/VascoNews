@@ -199,6 +199,47 @@ export async function createSingletonCluster(
   return clusterId;
 }
 
+/**
+ * Cria clusters de 1 artigo em lote (PR E): 2 statements por lote de
+ * até 100 artigos — não 2 por artigo. O INSERT ... RETURNING devolve o
+ * id de cada cluster junto com o representative_article_id, então o
+ * vínculo em article_clusters sai num segundo INSERT multi-linha.
+ * Semântica idêntica ao createSingletonCluster de 1 artigo.
+ */
+export async function createSingletonClusters(
+  pool: pg.Pool,
+  articles: Array<{ id: string; title: string }>,
+): Promise<string[]> {
+  if (articles.length === 0) return [];
+  const params: unknown[] = [];
+  const values = articles
+    .map((a, i) => {
+      params.push(a.id, a.title);
+      return `($${i * 2 + 1},$${i * 2 + 2})`;
+    })
+    .join(',');
+  const { rows } = await pool.query<{
+    id: string;
+    representative_article_id: string;
+  }>(
+    `INSERT INTO clusters (representative_article_id, title)
+     VALUES ${values} RETURNING id, representative_article_id`,
+    params,
+  );
+  const linkParams: unknown[] = [];
+  const linkValues = rows
+    .map((r, i) => {
+      linkParams.push(r.representative_article_id, r.id);
+      return `($${i * 2 + 1},$${i * 2 + 2})`;
+    })
+    .join(',');
+  await pool.query(
+    `INSERT INTO article_clusters (article_id, cluster_id) VALUES ${linkValues} ON CONFLICT DO NOTHING`,
+    linkParams,
+  );
+  return rows.map((r) => r.id);
+}
+
 async function updateSourceStatus(
   pool: pg.Pool,
   slug: string,

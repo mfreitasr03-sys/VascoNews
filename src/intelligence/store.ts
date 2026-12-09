@@ -133,3 +133,156 @@ export async function getExistingScore(
   );
   return rows[0] ?? null;
 }
+
+// ---------------------------------------------------------------------------
+// Variantes em LOTE (PR E): o backfill de classificação de 284 artigos
+// levava ~5 min no deploy porque classifyAll fazia ~850 round-trips
+// sequenciais (1 getExistingScore + 1 upsertScore + 1 replaceArticleCategories
+// por artigo). As funções abaixo fazem o mesmo trabalho com 1 consulta
+// por fase, em lotes de 50–100: o chamador fatia (slice) e chama uma vez
+// por lote. A semântica é idêntica às de 1 artigo (mesmo INSERT ...
+// ON CONFLICT, mesmo espelho em articles, mesma trigger needs_review).
+// As de 1 artigo continuam existindo (testes e outros caminhos as usam).
+// ---------------------------------------------------------------------------
+
+/** Uma única consulta para os scores existentes de N artigos. */
+export async function getExistingScores(
+  pool: pg.Pool,
+  articleIds: string[],
+): Promise<Map<string, string>> {
+  if (articleIds.length === 0) return new Map();
+  const { rows } = await pool.query<{ article_id: string; content_hash: string }>(
+    'SELECT article_id, content_hash FROM article_scores WHERE article_id = ANY($1)',
+    [articleIds],
+  );
+  return new Map(rows.map((r) => [r.article_id, r.content_hash]));
+}
+
+/** Uma única consulta para o cache de LLM de N hashes (só os ambíguos). */
+export async function getCachedMany(
+  pool: pg.Pool,
+  kind: 'classify' | 'summarize',
+  contentHashes: string[],
+): Promise<Map<string, { payload: unknown; model: string; cost_usd: number }>> {
+  if (contentHashes.length === 0) return new Map();
+  const { rows } = await pool.query<{
+    content_hash: string;
+    payload: unknown;
+    model: string;
+    cost_usd: string;
+  }>(
+    'SELECT content_hash, payload, model, cost_usd FROM ai_cache WHERE kind = $1 AND content_hash = ANY($2)',
+    [kind, contentHashes],
+  );
+  return new Map(
+    rows.map((r) => [
+      r.content_hash,
+      { payload: r.payload, model: r.model, cost_usd: Number(r.cost_usd) },
+    ]),
+  );
+}
+
+function scoreInsertValues(rows: ScoreRow[]): { placeholders: string; params: unknown[] } {
+  const params: unknown[] = [];
+  const placeholders = rows
+    .map((row, i) => {
+      const b = i * 8;
+      params.push(
+        row.article_id,
+        row.relevance_score,
+        row.relevance_method,
+        JSON.stringify(row.relevance_signals),
+        row.primary_category,
+        row.secondary_categories,
+        row.summary,
+        row.content_hash,
+      );
+      return `($${b + 1},$${b + 2},$${b + 3},$${b + 4}::jsonb,$${b + 5},$${b + 6},$${b + 7},$${b + 8})`;
+    })
+    .join(',');
+  return { placeholders, params };
+}
+
+/**
+ * Upsert multi-linha de scores (UM INSERT para o lote) + espelho em
+ * articles.relevance_score (UM UPDATE com VALUES). Idêntico ao upsertScore
+ * de 1 artigo, só que em lote.
+ */
+export async function upsertScores(pool: pg.Pool, rows: ScoreRow[]): Promise<void> {
+  if (rows.length === 0) return;
+  const { placeholders, params } = scoreInsertValues(rows);
+  await pool.query(
+    `INSERT INTO article_scores
+       (article_id, relevance_score, relevance_method, relevance_signals,
+        primary_category, secondary_categories, summary, content_hash)
+     VALUES ${placeholders}
+     ON CONFLICT (article_id) DO UPDATE SET
+       relevance_score = EXCLUDED.relevance_score,
+       relevance_method = EXCLUDED.relevance_method,
+       relevance_signals = EXCLUDED.relevance_signals,
+       primary_category = EXCLUDED.primary_category,
+       secondary_categories = EXCLUDED.secondary_categories,
+       summary = EXCLUDED.summary,
+       content_hash = EXCLUDED.content_hash,
+       classified_at = now()`,
+    params,
+  );
+  // Espelho em articles.relevance_score (0-1, coluna da Etapa 1).
+  // Os casts são obrigatórios: numa tabela derivada de VALUES o
+  // Postgres não infere o tipo dos parâmetros (viram text) e
+  // `a.id = v.id` falharia com "operator does not exist: uuid = text".
+  const mirrorParams: unknown[] = [];
+  const mirrorValues = rows
+    .map((row, i) => {
+      mirrorParams.push(row.article_id, row.relevance_score / 100);
+      return `($${i * 2 + 1}::uuid,$${i * 2 + 2}::numeric)`;
+    })
+    .join(',');
+  await pool.query(
+    `UPDATE articles a SET relevance_score = v.score
+       FROM (VALUES ${mirrorValues}) AS v(id, score)
+      WHERE a.id = v.id`,
+    mirrorParams,
+  );
+}
+
+/**
+ * Substitui as categorias de N artigos em lote: UM SELECT para os ids de
+ * todas as slugs, UM DELETE para todos os artigos do lote e UM INSERT
+ * multi-linha com os pares (artigo, categoria). Idêntico ao
+ * replaceArticleCategories de 1 artigo, só que em lote.
+ */
+export async function replaceArticleCategoriesBatch(
+  pool: pg.Pool,
+  entries: Array<{ articleId: string; primary: string; secondary: string[] }>,
+): Promise<void> {
+  if (entries.length === 0) return;
+  const allSlugs = [...new Set(entries.flatMap((e) => [e.primary, ...e.secondary]))];
+  const { rows } = await pool.query<{ id: string; slug: string }>(
+    'SELECT id, slug FROM categories WHERE slug = ANY($1)',
+    [allSlugs],
+  );
+  const bySlug = new Map(rows.map((r) => [r.slug, r.id]));
+  const pairs: Array<[string, string]> = [];
+  for (const e of entries) {
+    const ids = [e.primary, ...e.secondary]
+      .map((s) => bySlug.get(s))
+      .filter((id): id is string => Boolean(id));
+    for (const id of ids) pairs.push([e.articleId, id]);
+  }
+  await pool.query('DELETE FROM article_categories WHERE article_id = ANY($1)', [
+    entries.map((e) => e.articleId),
+  ]);
+  if (pairs.length === 0) return;
+  const params: unknown[] = [];
+  const values = pairs
+    .map(([articleId, categoryId], i) => {
+      params.push(articleId, categoryId);
+      return `($${i * 2 + 1},$${i * 2 + 2})`;
+    })
+    .join(',');
+  await pool.query(
+    `INSERT INTO article_categories (article_id, category_id) VALUES ${values} ON CONFLICT DO NOTHING`,
+    params,
+  );
+}

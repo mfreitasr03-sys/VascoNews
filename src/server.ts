@@ -13,6 +13,13 @@ import { Cache } from './cache.js';
 import { loadIntelligenceConfig } from './intelligence/config.js';
 import { runIngest, type IngestStats } from './ingest/run.js';
 import { classifyUnscored } from './intelligence/run.js';
+import {
+  tryAcquireIngestLock,
+  releaseIngestLock,
+  ingestLockLeaseSeconds,
+  type LockAcquireResult,
+} from './ingest/lock.js';
+import { runBackfills, getBackfillStatus } from './backfill.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 
 export const DISCLAIMER =
@@ -205,18 +212,8 @@ app.get('/health', async () => {
 // não depende de estado de sessão nenhum. Ver docs/DECISOES.md.
 // ---------------------------------------------------------------------------
 
-// Id da única linha da trava em ingest_lock (migration 004).
-const INGEST_LOCK_ID = 1;
-
-// Validade do lease em segundos (env INGEST_LOCK_LEASE_SECONDS, padrão
-// 600 = 10 min). Margem ~5x sobre a rodada mais longa medida (~121s):
-// uma rodada lenta nunca deveria ver o lease expirar no meio; se
-// expirar, uma segunda rodada pode começar — o dedup (ON CONFLICT) torna
-// a ingestão dupla benigna, e o caso fica registrado no log/decisão.
-function ingestLockLeaseSeconds(): number {
-  const raw = Number.parseInt(process.env.INGEST_LOCK_LEASE_SECONDS ?? '', 10);
-  return Number.isFinite(raw) && raw > 0 ? raw : 600;
-}
+// Trava da ingestão (lease): vive em src/ingest/lock.ts (PR E) — o
+// backfill pós-listen usa a MESMA trava, então o código é compartilhado.
 
 interface IngestRunRecord {
   run_id: string;
@@ -234,67 +231,7 @@ interface IngestRunRecord {
 let currentRun: { runId: string; startedAt: string } | null = null;
 let lastRun: IngestRunRecord | null = null;
 
-interface IngestLockHolder {
-  run_id: string | null;
-  started_at: string | null;
-  locked_until: string | null;
-}
-
-type LockAcquireResult =
-  | { acquired: true }
-  | { acquired: false; holder: IngestLockHolder | null };
-
-/**
- * Tenta o lease da ingestão: UM UPDATE atômico (sem transação aberta).
- * A condição `locked_until IS NULL OR locked_until < now()` faz a
- * aquisição e a retomada de lease expirado no mesmo statement — duas
- * aquisições simultâneas não conseguem ganhar a mesma linha (o UPDATE
- * é atômico por linha). `now()` é o relógio do Postgres nas duas
- * pontas (aquisição e expiração), então não há skew relógio app/banco.
- * Se a linha da trava não existir (migration 004 não aplicada), o
- * UPDATE afeta 0 linhas e o SELECT do dono volta vazio: lança erro em
- * vez de fingir que travou — o handler responde 500.
- */
-async function tryAcquireIngestLock(runId: string): Promise<LockAcquireResult> {
-  const leaseSeconds = ingestLockLeaseSeconds();
-  const acquired = await pool.query<{ id: number }>(
-    `UPDATE ingest_lock
-        SET run_id = $1, started_at = now(),
-            locked_until = now() + ($2 || ' seconds')::interval,
-            updated_at = now()
-      WHERE id = $3 AND (locked_until IS NULL OR locked_until < now())
-      RETURNING id`,
-    [runId, String(leaseSeconds), INGEST_LOCK_ID],
-  );
-  if ((acquired.rowCount ?? 0) > 0) return { acquired: true };
-  const { rows } = await pool.query<IngestLockHolder>(
-    'SELECT run_id, started_at, locked_until FROM ingest_lock WHERE id = $1',
-    [INGEST_LOCK_ID],
-  );
-  if (rows.length === 0) {
-    throw new Error('ingest_lock sem linha 1: rode a migration 004');
-  }
-  return { acquired: false, holder: rows[0] };
-}
-
-/**
- * Libera o lease — só se eu ainda for o dono (WHERE run_id = $1): se
- * o meu lease expirou e outro dono assumiu, não toco no lease dele.
- * Sempre chamada no finally da rodada, com erro ou sem.
- */
-async function releaseIngestLock(runId: string): Promise<void> {
-  try {
-    await pool.query(
-      `UPDATE ingest_lock
-          SET run_id = NULL, started_at = NULL, locked_until = NULL,
-              updated_at = now()
-        WHERE id = $1 AND run_id = $2`,
-      [INGEST_LOCK_ID, runId],
-    );
-  } catch (err) {
-    app.log.error({ err, msg: 'ingest_lock_release_error', run_id: runId });
-  }
-}
+// (lease: tryAcquireIngestLock / releaseIngestLock em src/ingest/lock.ts)
 
 async function runIngestInBackground(
   runId: string,
@@ -365,7 +302,7 @@ async function runIngestInBackground(
     if (currentRun?.runId === runId) currentRun = null;
     // Liberação explícita do lease (só se eu ainda for o dono). Se o
     // processo morrer antes daqui, o lease expira sozinho.
-    await releaseIngestLock(runId);
+    await releaseIngestLock(pool, runId);
   }
 }
 
@@ -395,7 +332,7 @@ async function handleIngest(request: FastifyRequest, reply: FastifyReply) {
   currentRun = { runId, startedAt };
   let acquired: LockAcquireResult;
   try {
-    acquired = await tryAcquireIngestLock(runId);
+    acquired = await tryAcquireIngestLock(pool, runId);
   } catch (err) {
     currentRun = null;
     request.log.error({ err, msg: 'ingest_lock_error' });
@@ -482,6 +419,9 @@ app.get('/sources', async () => {
 // contagem de artigos marcados para revisão (review.needs_review, score
 // 30–49). A contagem é best-effort: se a migration 003 ainda não rodou
 // (coluna needs_review ausente), vem null em vez de quebrar o endpoint.
+// PR (E): inclui o progresso dos backfills pós-listen (backfill:
+// status 'idle'|'running'|'done'|'skipped'|'error' + fases de
+// classificação e clusters). Estado em memória, como current_run/last_run.
 app.get('/ingestion/status', async () => {
   const { rows } = await pool.query(
     `SELECT slug, name, type, active, fetch_interval_minutes,
@@ -510,6 +450,7 @@ app.get('/ingestion/status', async () => {
       ? { run_id: currentRun.runId, started_at: currentRun.startedAt, status: 'running' }
       : null,
     last_run: lastRun,
+    backfill: getBackfillStatus(),
   };
 });
 
@@ -876,18 +817,31 @@ async function getCluster(request: FastifyRequest, reply: FastifyReply) {
 app.get('/clusters/:id', getCluster);
 app.get('/api/clusters/:id', getCluster);
 
+/**
+ * Sobe o servidor (PR E): escuta a porta PRIMEIRO e só depois dispara
+ * os backfills (classificação + clusters singleton) em segundo plano.
+ * Antes, o start era sequencial (migrate com backfills && seed && server)
+ * e a porta só abria ~5,5 min depois do início no deploy — o Render
+ * registrava "Port scan timeout". Agora o /health responde enquanto o
+ * backfill roda, e o backfill nunca derruba o servidor: se o lease
+ * estiver detido, ele é pulado com log; se falhar, vira status 'error'
+ * em GET /ingestion/status e a próxima rodada de ingestão cobre os
+ * artigos sem score. Exportada para o teste de ordem (listen antes do
+ * backfill) — o bloco isMain abaixo só a chama no processo real.
+ */
+export async function startServer(): Promise<void> {
+  await app.listen({ port: config.port, host: '0.0.0.0' });
+  app.log.info({ port: config.port, msg: 'server_listening' });
+  void runBackfills(pool);
+}
+
 const isMain = import.meta.url === `file://${process.argv[1]}`;
 if (isMain) {
-  app
-    .listen({ port: config.port, host: '0.0.0.0' })
-    .then(() => {
-      app.log.info({ port: config.port, msg: 'server_listening' });
-    })
-    .catch((err) => {
-      app.log.error(err);
-      void closePool();
-      process.exit(1);
-    });
+  startServer().catch((err) => {
+    app.log.error(err);
+    void closePool();
+    process.exit(1);
+  });
 }
 
 export default app;

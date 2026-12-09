@@ -211,7 +211,16 @@ describe('backfillSingletonClusters', () => {
           return { rows: [], rowCount: 0 };
         }
         if (sql.includes('INSERT INTO clusters')) {
-          return { rows: [{ id: `cluster-${seen.length}` }], rowCount: 1 };
+          // PR E: o INSERT é multi-linha — o RETURNING devolve 1 linha
+          // por tupla de VALUES (params vêm em pares [article_id, title]).
+          const n = Math.floor((params?.length ?? 0) / 2);
+          return {
+            rows: Array.from({ length: n }, (_, i) => ({
+              id: `cluster-${seen.length}-${i}`,
+              representative_article_id: (params as unknown[])[i * 2],
+            })),
+            rowCount: n,
+          };
         }
         return { rows: [], rowCount: 0 };
       },
