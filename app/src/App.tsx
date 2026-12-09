@@ -7,7 +7,7 @@ import { SearchPage } from './pages/SearchPage';
 import { FavoritesPage } from './pages/FavoritesPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { ClusterDetail } from './components/ClusterDetail';
-import { SponsorBanner } from './components/SponsorBanner';
+import { HomeView } from './components/HomeView';
 
 type Tab = 'feed' | 'trending' | 'search' | 'favorites' | 'settings';
 
@@ -35,6 +35,9 @@ export function App() {
   );
   const [selected, setSelected] = useState<ClusterCard | null>(null);
   const [online, setOnline] = useState(() => navigator.onLine);
+  // Home sem cards (3.6e): a aba Feed mostra a home (publicidade) e o
+  // feed completo só abre pelo botão "Ver feed completo" da home.
+  const [showFullFeed, setShowFullFeed] = useState(false);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -94,16 +97,17 @@ export function App() {
         ) : (
           <>
             {tab === 'feed' ? (
-              <SponsorBanner />
+              showFullFeed ? (
+                <FeedPage
+                  favoriteIds={favoriteIds}
+                  onToggleFavorite={handleToggleFavorite}
+                  onOpen={openCluster}
+                />
+              ) : (
+                <HomeView onOpenFeed={() => setShowFullFeed(true)} />
+              )
             ) : (
               <h1 className="page-title">{TAB_TITLES[tab]}</h1>
-            )}
-            {tab === 'feed' && (
-              <FeedPage
-                favoriteIds={favoriteIds}
-                onToggleFavorite={handleToggleFavorite}
-                onOpen={openCluster}
-              />
             )}
             {tab === 'trending' && (
               <TrendingPage
@@ -124,10 +128,11 @@ export function App() {
           <button
             key={t.id}
             type="button"
-            className={`tab-btn ${tab === t.id && !selected ? 'active' : ''}`}
+            className={`tab-btn ${tab === t.id && !selected ? 'active' : '`}
             aria-current={tab === t.id && !selected ? 'page' : undefined}
             onClick={() => {
               setSelected(null);
+              setShowFullFeed(false);
               setTab(t.id);
             }}
           >
