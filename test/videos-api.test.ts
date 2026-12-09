@@ -39,7 +39,6 @@ const { videoRow, videoRow2, fakePool } = vi.hoisted(() => {
   };
   const fakePool = {
     query: async (sql: string, params?: unknown[]) => {
-      if (sql.includes('SELECT 1')) return { rows: [{ '?column?': 1 }] };
       if (sql.includes('FROM sources')) {
         return { rows: [{ slug: 'vasco-noticias', name: 'Vasco Notícias', type: 'rss', site_url: 'https://vasconoticias.com.br/', active: true }] };
       }
@@ -65,6 +64,11 @@ const { videoRow, videoRow2, fakePool } = vi.hoisted(() => {
         return { rows: [videoRow, videoRow2] };
       }
       if (sql.includes('FROM articles')) return { rows: [] };
+      // Ordem importa: as consultas de vídeos/artigos trazem um NOT
+      // EXISTS (SELECT 1 FROM content_takedowns ...) no WHERE
+      // (retirada — migration 007). O 'SELECT 1' do /health é só ele;
+      // se este branch viesse antes, as consultas casariam nele.
+      if (sql.includes('SELECT 1')) return { rows: [{ '?column?': 1 }] };
       return { rows: [] };
     },
     on: () => undefined,
