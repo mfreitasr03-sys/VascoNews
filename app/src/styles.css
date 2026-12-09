@@ -831,3 +831,41 @@ select:focus-visible {
     width: min(640px, calc(100% - 24px));
   }
 }
+
+/* Home sem cards (3.6e): a aba Feed vira vitrine de publicidade + entrada
+   para o feed completo. Os cards e o texto de fim de feed ficam só no
+   feed completo; na home, dois espaços de publicidade, o botão e uma
+   linha discreta de aviso. */
+.home-view {
+  display: flex;
+  flex-direction: column;
+}
+
+.home-feed-cta {
+  display: flex;
+  width: calc(100% - 8px);
+  margin: 0 4px 12px;
+}
+
+.disclaimer-line {
+  margin: 0 4px 4px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  text-align: center;
+}
+
+/* Segundo espaço da home sem segundo anunciante (3.6e): caixa neutra, sem
+   copy de patrocinador e sem botão. */
+.sponsor-reserved {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 120px;
+}
+
+.sponsor-reserved-text {
+  margin: 0;
+  font-size: 14px;
+  color: var(--muted);
+}
