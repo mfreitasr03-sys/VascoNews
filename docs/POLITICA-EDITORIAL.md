@@ -10,6 +10,24 @@ e para futuras publicações produzidas por IA.
 > em 2026-12-09. Ver o registro completo em `docs/DECISOES.md`
 > ("Política editorial — alerta legal e decisão"). Este documento traz a
 > política como aprovada, sem suavização.
+>
+> **Atualização 2026-12-09 (decisão de Marlon — "publicaremos a matéria
+> completa, tal qual o Netvasco faz"):** a base registrada da
+> republicação integral passa a ser a **exceção legal do art. 46, I, a
+> da Lei 9.610/98** — reprodução, na imprensa diária ou periódica, de
+> notícia ou de artigo informativo publicado em diários ou periódicos,
+> com a menção do nome do autor, se assinado, e da publicação de onde
+> foi transcrito. As regras 2, 3 e 6 da seção 2, como escritas
+> ("com ou sem autorização"; "identificação será considerada
+> autorização"; "presumir autorização pela disponibilidade pública"),
+> ficam **substituídas por esta base**: não há presunção de
+> autorização — há uma exceção legal, com atribuição obrigatória
+> (veículo + autor, quando assinado) e escopo restrito a
+> notícia/artigo informativo. A coleta do texto completo passa a ser
+> automática, na ingestão (migration 009), com check de robots.txt.
+> O risco residual (o STJ já julgou ilícito o clipping sistemático —
+> REsp 2.008.122/SP, Folha v. Linear, 2023) está registrado em
+> `docs/DECISOES.md` e foi assumido por Marlon.
 
 ## 1. Objetivo
 
@@ -118,21 +136,31 @@ o texto final aprovado está no documento.
   retirada.
 - **Republicação integral:** colunas `articles.full_text`,
   `original_author`, `republication_basis` e `republicado_integral`
-  (migration 007). A API serve o `full_text` SOMENTE quando
-  `republicado_integral = true` — e o banco exige
+  (migration 007; base renomeada na 009). A API serve o `full_text`
+  SOMENTE quando `republicado_integral = true` — e o banco exige
   `republication_basis` registrada nesse caso (valores:
-  `autorizacao_documentada`, `licenca`,
-  `sem_autorizacao_presuncao_publica`). **Não há busca automática de
-  texto completo:** o campo é preenchido por entrada explícita/manual
-  futura; a coleta continua sendo RSS/API (trecho curto de até 280
-  caracteres) e o resumo longo segue adiado por decisão de Marlon.
-  Sem conteúdo republicado hoje, nada de texto completo é exibido.
+  `autorizacao_documentada`, `licenca`, `excecao_art46` — a exceção
+  legal do art. 46, I, a da Lei 9.610/98; o valor antigo
+  `sem_autorizacao_presuncao_publica` foi removido na migration 009
+  por rotular errado a base). **Coleta automática do texto completo
+  (desde 2026-12-09):** ao fim de cada rodada de ingestão, o backend
+  busca a página das matérias visíveis (score >= corte do feed) sem
+  texto completo, aplica o check de robots.txt à URL do artigo e
+  extrai o corpo principal (Readability). Só marca
+  `republicado_integral = true` com corpo real (>= 200 caracteres);
+  em qualquer falha (bloqueio, robots, timeout, extração vazia) a
+  matéria continua como trecho curto + link. A coleta nunca derruba
+  a rodada. O resumo longo segue adiado por decisão de Marlon.
 
 ## 6. Limites desta implementação
 
 - O texto completo de terceiros só é exibido para artigos marcados
-  `republicado_integral = true` com base registrada. Não existe
-  coleta automática de texto completo de sites de terceiros.
+  `republicado_integral = true` com base registrada. A coleta é
+  automática (ingestão, com robots.txt), mas a cobertura não é 100%:
+  o portal pode bloquear o fetch, e essas matérias ficam como trecho
+  curto + link. Opinião, análise e coluna ficam fora da exceção do
+  art. 46 (que cobre notícia/artigo informativo) — risco residual,
+  mitigado pela retirada imediata.
 - A política de retirada cobre artigos e vídeos; não cobre favoritos
   locais do usuário (o app guarda favoritos no aparelho).
 - O canal de contato para retiradas é pendência do Marlon (seção 3).

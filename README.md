@@ -197,10 +197,12 @@ retenção remove artigos com `published_at` mais antigo que
   `original_author`, `republication_basis` e `republicado_integral`.
   A API serve o texto completo SOMENTE quando `republicado_integral`
   é verdadeiro (com base registrada: `autorizacao_documentada`,
-  `licenca` ou `sem_autorizacao_presuncao_publica`). Não há busca
-  automática de texto completo — o campo é de preenchimento
-  explícito/manual futuro. O registro interno do alerta legal e da
-  decisão de Marlon está em `docs/DECISOES.md`.
+  `licenca` ou `excecao_art46` — exceção legal do art. 46, I, a da
+  Lei 9.610/98). O texto completo é coletado automaticamente ao fim
+  de cada rodada de ingestão (matérias visíveis sem ele, com check
+  de robots.txt; falha graciosa para trecho + link). O registro
+  interno do alerta legal, da correção da base e da decisão de
+  Marlon está em `docs/DECISOES.md`.
 
 ## Arquitetura
 

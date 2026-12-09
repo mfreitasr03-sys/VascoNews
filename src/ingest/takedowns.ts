@@ -18,11 +18,15 @@ import { urlHash } from './dedup.js';
 export type TakedownKind = 'article' | 'video';
 export type TakedownStatus = 'active' | 'revoked';
 
-/** Bases de republicação integral (coluna articles.republication_basis). */
+/** Bases de republicação integral (coluna articles.republication_basis).
+ * 'excecao_art46' (migration 009) substitui
+ * 'sem_autorizacao_presuncao_publica' (migration 007, rótulo errado):
+ * a base é a exceção legal do art. 46, I, a da Lei 9.610/98 — não
+ * presunção pela disponibilidade pública. Ver docs/DECISOES.md. */
 export const REPUBLICATION_BASES = [
   'autorizacao_documentada',
   'licenca',
-  'sem_autorizacao_presuncao_publica',
+  'excecao_art46',
 ] as const;
 export type RepublicationBasis = (typeof REPUBLICATION_BASES)[number];
 

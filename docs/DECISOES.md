@@ -800,6 +800,48 @@ dentro da versão aprovada:
 foi inventado — a FAQ cita "canais oficiais" de forma genérica); página
 da FAQ no app (escopo do front).
 
+**Correção da base + matéria completa (2026-12-09, ~09:04):** Marlon
+trouxe o art. 46, I, a da Lei 9.610/98 — e ele existe, com o texto
+citado ("na imprensa diária ou periódica, de notícia ou de artigo
+informativo, publicado em diários ou periódicos, com a menção do nome
+do autor, se assinados, e da publicação de onde foram transcritos").
+O alerta anterior era forte demais ao dizer que a reprodução integral
+sempre exige autorização. **Mas a exceção é mais estreita do que a
+citação sozinha sugere:** (1) fala em reprodução *na própria
+imprensa* — a tese de que o art. 46 autorizaria o uso de qualquer
+notícia por qualquer pessoa foi chamada de "ilegal e descabida"
+(Escola Judicial do TRT4); (2) o STJ já julgou ilícito o clipping
+sistemático — REsp 2.008.122/SP, Folha v. Linear, 3ª Turma, ago/2023,
+4x1: compilar notícias/colunas/editoriais alheios como negócio exige
+consentimento prévio e expresso (art. 29), e a exceção do art. 46 não
+alcança a compilação que conflita com a exploração comercial normal
+da obra e visa lucro; (3) não há decisão brasileira relatada aplicando
+o art. 46 a um agregador sistemático; (4) o alcance é "notícia ou
+artigo informativo" — coluna, opinião, análise e reportagem exclusiva
+com caráter autoral ficam fora.
+
+**Decisão de Marlon (~09:04): "Vamos adiante. Publicaremos a matéria
+completa, tal qual netvasco faz."** Implementação (migration 009,
+`src/ingest/fulltext.ts`): a base registrada passa a ser a exceção
+legal `excecao_art46` — o valor `sem_autorizacao_presuncao_publica`
+foi removido do CHECK por rotular errado a base (disponibilidade
+pública NÃO presume autorização). Coleta automática na ingestão, ao
+fim da rodada e depois da classificação: matérias visíveis (score >=
+corte) sem texto completo, LIMIT 50/rodada, timeout 5s, concorrência
+3, check de robots.txt na URL do artigo, extração com Readability;
+só marca `republicado_integral = true` com corpo real (>= 200
+caracteres) e atribuição da fonte; falha graciosa (trecho + link) e
+nunca derruba a rodada; retirada ativa é checada antes do fetch.
+Autor original vem do RSS (`dc:creator`/`author`) ou do byline da
+página (fallback). Opinião/análise fora da exceção é risco residual
+— o classificador não distingue opinião de notícia com segurança,
+então não há filtro por categoria; a mitigação é a retirada imediata.
+**Isto não é segurança jurídica:** o precedente do STJ contra
+clipping sistemático continua sendo o maior risco do produto, e o
+Netvasco funcionar na prática significa apenas que, até onde se sabe,
+nunca foi questionado — não que um tribunal tenha validado o modelo.
+Exibição do texto integral no app é escopo do front (pendente).
+
 
 ## Performance — P0-B2 + P0-B3: fim do N+1 do /feed (2026-12-09)
 

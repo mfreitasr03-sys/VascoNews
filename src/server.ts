@@ -1,9 +1,13 @@
 // server.ts — API HTTP (Fastify) da Etapa 1.
 //
-// Expõe SOMENTE título, trecho curto (<=280 chars), miniatura, fonte, data e
-// link original. Nunca o corpo completo da matéria nem o `raw` do feed.
-// Todas as respostas carregam o header de disclaimer (projeto independente,
-// sem vínculo oficial com o Club de Regatas Vasco da Gama).
+// Expõe título, trecho curto (<=280 chars), miniatura, fonte, data e
+// link original — e, SOMENTE para o artigo republicado integralmente
+// (migration 007/009, base art. 46, I, a da Lei 9.610/98, com
+// republicado_integral = true e base registrada), o texto completo
+// (`full_text`), o autor original e a base. Nunca o `raw` do feed.
+// Todas as respostas carregam o header de disclaimer (projeto
+// independente, sem vínculo oficial com o Club de Regatas Vasco da
+// Gama).
 
 import 'dotenv/config';
 import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify';
@@ -12,6 +16,7 @@ import { getPool, closePool } from './db.js';
 import { Cache } from './cache.js';
 import { loadIntelligenceConfig } from './intelligence/config.js';
 import { runIngest, type IngestStats } from './ingest/run.js';
+import { fetchFullTextForVisible, type FullTextStats } from './ingest/fulltext.js';
 import { classifyUnscored } from './intelligence/run.js';
 import { classifyUnscoredVideos } from './intelligence/videos.js';
 import {
@@ -268,6 +273,7 @@ interface IngestRunRecord {
   classification?: Awaited<ReturnType<typeof classifyUnscored>> & {
     videos?: Awaited<ReturnType<typeof classifyUnscoredVideos>>;
     enrichment?: Awaited<ReturnType<typeof enrichUnenrichedVideos>>;
+    fulltext?: FullTextStats;
   } | { error: string };
   error?: string;
 }
@@ -341,6 +347,20 @@ async function runIngestInBackground(
           skippedNoKey: false, skippedNoQuota: false, error: msg,
         };
       }
+      // Matéria completa (art. 46, I, a — migration 009): coleta do
+      // texto completo das matérias visíveis sem ele, depois da
+      // classificação (só o score decide quem é visível). Best-effort,
+      // como as fases acima: nunca derruba a rodada.
+      try {
+        classification.fulltext = await fetchFullTextForVisible(pool);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        app.log.error({ err, msg: 'ingest_fulltext_error', run_id: runId });
+        classification.fulltext = {
+          attempted: 0, ok: 0, failed: 0, skippedRobots: 0, skippedTakedown: 0,
+          durationMs: 0, error: msg,
+        };
+      }
     }
     lastRun = {
       run_id: runId,
@@ -363,6 +383,10 @@ async function runIngestInBackground(
         (classification as { videos?: { classified?: number } })?.videos?.classified ?? null,
       videos_enriched:
         (classification as { enrichment?: { enriched?: number } })?.enrichment?.enriched ?? null,
+      fulltext_ok:
+        (classification as { fulltext?: { ok?: number } })?.fulltext?.ok ?? null,
+      fulltext_failed:
+        (classification as { fulltext?: { failed?: number } })?.fulltext?.failed ?? null,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
