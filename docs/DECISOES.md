@@ -800,3 +800,49 @@ dentro da versão aprovada:
 foi inventado — a FAQ cita "canais oficiais" de forma genérica); página
 da FAQ no app (escopo do front).
 
+
+## Performance — P0-B2 + P0-B3: fim do N+1 do /feed (2026-12-09)
+
+Diagnóstico (auditoria de 2026-12-09, medido em produção): `GET /feed`
+fazia 1 query de lista + 1 query de membros por cluster, em `await`
+sequencial — ~175 ms por cluster, só de ida-e-volta Render (Oregon) →
+Supabase (São Paulo). `limit=20` MISS custava ~4,27 s; `limit=50`,
+~9,95 s. A query de lista ainda rodava o `JOIN LATERAL` do
+representante para todos os clusters antes do `LIMIT`.
+
+O que mudou (só `src/server.ts`, sem mudar o contrato de resposta):
+
+- **P0-B2:** os membros da página inteira vêm numa única query
+  (`WHERE acl.cluster_id = ANY($1)`), agrupados em memória por
+  `member_cluster_id`, preservando a ordem por cluster (score DESC,
+  `published_at` DESC). O `/feed` agora faz 2 queries no total
+  (lista + membros), qualquer que seja o `limit`. Página vazia não
+  consulta os membros.
+- **P0-B3:** a query de lista virou uma única varredura com
+  `ROW_NUMBER()` (representante) + `MAX() OVER` (agregado) por
+  cluster; o `ORDER BY ... LIMIT` roda sobre ela e só as linhas da
+  página saem. Semântica idêntica à anterior: mesmo representante,
+  mesmo corte de relevância, mesmo filtro de categoria antes do
+  `LIMIT`, mesmo cursor. O filtro `needs_review` e a guarda de
+  takedown continuam nas duas queries.
+
+Prova antes/depois (mesmo banco local, 298 artigos / 281 clusters,
+mesmo procedimento, servidor recém-iniciado para medir MISS):
+
+- Respostas byte a byte idênticas em 7 comparações: `limit` 1, 5, 20
+  e 50, `category=jogo`, `category=mercado-da-bola` e página 2 por
+  cursor.
+- MISS local (mediana de 5 repetições): `limit=20` 60 ms → 22 ms;
+  `limit=50` 123 ms → 15 ms.
+- `EXPLAIN ANALYZE` da query de lista: execução 3,55 ms → 2,18 ms
+  (o LATERAL executava 52x antes, 1x por cluster >= corte).
+  Query em lote de membros (página de 20): 1,15 ms, contra ~0,39 ms
+  por query unitária antiga × 20.
+
+Piso honesto: cada ida-e-volta Render → Supabase custa ~0,6 s em
+produção, e o `/feed` MISS continua fazendo 2 queries — por isso o
+alvo realista é MISS `limit=20` ~1,0–1,5 s (antes ~4,27 s), não
+sub-segundo. O HIT (cache TTL 60 s, PR #20) continua ~0,4 s. A
+medição local prova a eliminação do N+1 e a identidade das respostas;
+o número final em produção precisa ser medido no deploy (o alvo do
+plano é MISS `limit=20` < 1,5 s e `limit=50` < 3,0 s).
