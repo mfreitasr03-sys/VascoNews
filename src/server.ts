@@ -13,6 +13,12 @@ import { Cache } from './cache.js';
 import { loadIntelligenceConfig } from './intelligence/config.js';
 import { runIngest, type IngestStats } from './ingest/run.js';
 import { classifyUnscored } from './intelligence/run.js';
+import { classifyUnscoredVideos } from './intelligence/videos.js';
+import {
+  enrichUnenrichedVideos,
+  loadYoutubeApiConfig,
+} from './ingest/youtube-api.js';
+import { loadYoutubeChannels } from './ingest/youtube-channels.js';
 import {
   tryAcquireIngestLock,
   releaseIngestLock,
@@ -221,7 +227,10 @@ interface IngestRunRecord {
   finished_at: string | null;
   status: 'running' | 'done' | 'error';
   ingest?: ReturnType<typeof summarizeIngest>;
-  classification?: Awaited<ReturnType<typeof classifyUnscored>> | { error: string };
+  classification?: Awaited<ReturnType<typeof classifyUnscored>> & {
+    videos?: Awaited<ReturnType<typeof classifyUnscoredVideos>>;
+    enrichment?: Awaited<ReturnType<typeof enrichUnenrichedVideos>>;
+  } | { error: string };
   error?: string;
 }
 
@@ -269,6 +278,32 @@ async function runIngestInBackground(
       app.log.error({ err, msg: 'ingest_classify_error', run_id: runId });
       classification = { error: msg };
     }
+    // Etapa 3.7 — vídeos: classificação (só regras, idempotente) e
+    // enriquecimento via Data API (só com YOUTUBE_API_KEY; sem chave,
+    // ZERO chamadas). Best-effort, como a classificação de artigos:
+    // cada fase tem seu try/catch e nunca derruba a rodada.
+    if (classification && !('error' in classification)) {
+      try {
+        classification.videos = await classifyUnscoredVideos(pool);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        app.log.error({ err, msg: 'ingest_classify_videos_error', run_id: runId });
+        classification.videos = { total: 0, classified: 0, ambiguous: 0, skipped: 0 };
+      }
+      try {
+        const ytCfg = loadYoutubeApiConfig();
+        classification.enrichment = await enrichUnenrichedVideos(pool, config.youtubeApiKey, {
+          limitUnits: ytCfg.dailyQuotaLimitUnits,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        app.log.error({ err, msg: 'ingest_enrich_videos_error', run_id: runId });
+        classification.enrichment = {
+          enriched: 0, calls: 0, quotaUsed: 0,
+          skippedNoKey: false, skippedNoQuota: false, error: msg,
+        };
+      }
+    }
     lastRun = {
       run_id: runId,
       started_at: startedAt,
@@ -286,6 +321,10 @@ async function runIngestInBackground(
       classified: (classification as { classified?: number })?.classified ?? null,
       ambiguous: (classification as { ambiguous?: number })?.ambiguous ?? null,
       needs_review: (classification as { needsReview?: number })?.needsReview ?? null,
+      videos_classified:
+        (classification as { videos?: { classified?: number } })?.videos?.classified ?? null,
+      videos_enriched:
+        (classification as { enrichment?: { enriched?: number } })?.enrichment?.enriched ?? null,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -442,10 +481,31 @@ app.get('/ingestion/status', async () => {
   } catch {
     needsReview = null;
   }
+  // Etapa 3.7 — contagem de vídeos: total no banco, visíveis no
+  // /videos (score >= corte) e canais configurados. Best-effort, como
+  // needs_review: se a migration 006 ainda não rodou, vem null.
+  let videos: { total: number; visible: number; channels: number } | null = null;
+  try {
+    const total = await pool.query<{ count: string }>('SELECT COUNT(*) AS count FROM videos');
+    const visible = await pool.query<{ count: string }>(
+      `SELECT COUNT(*) AS count FROM videos v
+        JOIN video_scores vs ON vs.video_id = v.id
+       WHERE vs.relevance_score >= $1`,
+      [intelConfig.relevance.feed_cutoff],
+    );
+    videos = {
+      total: Number(total.rows[0]?.count ?? 0),
+      visible: Number(visible.rows[0]?.count ?? 0),
+      channels: loadYoutubeChannels().length,
+    };
+  } catch {
+    videos = null;
+  }
   return {
     sources: rows,
     summary: { total: rows.length, ok, errors },
     review: { needs_review: needsReview },
+    videos,
     current_run: currentRun
       ? { run_id: currentRun.runId, started_at: currentRun.startedAt, status: 'running' }
       : null,
@@ -816,6 +876,163 @@ async function getCluster(request: FastifyRequest, reply: FastifyReply) {
 
 app.get('/clusters/:id', getCluster);
 app.get('/api/clusters/:id', getCluster);
+
+// ---------------------------------------------------------------------------
+// Etapa 3.7 — vídeos.
+//
+// GET /videos: vídeos dos canais do YouTube (tabela `videos`), com o
+// mesmo corte de relevância das notícias (score >= feed_cutoff;
+// abaixo do corte o vídeo some da lista, mas NÃO é apagado) e a
+// mesma paginação por cursor (published_at|id). Filtros:
+//   ?channel=<slug-do-canal>  (ex.: vasco-tv, canal-do-pedrosa)
+//   ?category=<slug>          (categoria principal do vídeo)
+//   ?live=true|false          (só ao vivo / só não ao vivo)
+//   ?limit=<1..100>           (padrão 20)
+// GET /videos/:id: detalhe — aceita o id interno (UUID) ou o video_id
+// do YouTube (11 caracteres). A resposta traz só título, descrição
+// curta, miniatura (só a URL), canal, data, duração, ao-vivo, embed
+// permitido e link original (+ embed_url oficial do YouTube) — nunca
+// download nem hospedagem do vídeo.
+// ---------------------------------------------------------------------------
+
+interface VideoRow {
+  id: string;
+  video_id: string;
+  title: string;
+  description: string;
+  thumbnail_url: string | null;
+  duration_seconds: number | null;
+  published_at: string | null;
+  is_live: boolean | null;
+  embed_allowed: boolean | null;
+  url: string;
+  channel_slug: string;
+  channel_name: string;
+  channel_id: string;
+  category_slug: string | null;
+  category_name: string | null;
+  relevance_score: number | null;
+}
+
+export function toPublicVideo(row: VideoRow) {
+  return {
+    id: row.id,
+    video_id: row.video_id,
+    title: row.title,
+    description: row.description,
+    thumbnail_url: row.thumbnail_url,
+    duration_seconds: row.duration_seconds,
+    published_at: row.published_at,
+    is_live: row.is_live,
+    embed_allowed: row.embed_allowed,
+    url: row.url,
+    embed_url: `https://www.youtube.com/embed/${row.video_id}`,
+    channel: { slug: row.channel_slug, name: row.channel_name, channel_id: row.channel_id },
+    category: row.category_slug
+      ? { slug: row.category_slug, name: row.category_name }
+      : null,
+    relevance_score: row.relevance_score,
+    disclaimer: DISCLAIMER,
+  };
+}
+
+const VIDEO_SELECT = `
+  SELECT v.id, v.video_id, v.title, v.description, v.thumbnail_url,
+         v.duration_seconds, v.published_at, v.is_live, v.embed_allowed, v.url,
+         v.channel_slug, v.channel_name, v.channel_id,
+         c.slug AS category_slug, c.name AS category_name,
+         COALESCE(vs.relevance_score, 0) AS relevance_score
+    FROM videos v
+    LEFT JOIN video_scores vs ON vs.video_id = v.id
+    LEFT JOIN categories c ON c.slug = vs.primary_category`;
+
+async function listVideos(request: FastifyRequest, reply: FastifyReply) {
+  const query = request.query as Record<string, string | undefined>;
+  const limit = Math.min(Math.max(Number.parseInt(query.limit ?? '20', 10) || 20, 1), 100);
+  const channel = query.channel;
+  const category = query.category;
+  const liveRaw = query.live;
+  let live: boolean | null = null;
+  if (liveRaw !== undefined) {
+    if (liveRaw === 'true') live = true;
+    else if (liveRaw === 'false') live = false;
+    else return reply.code(400).send({ error: 'live deve ser true ou false' });
+  }
+  const cursor = query.cursor ? decodeCursor(query.cursor) : null;
+  if (query.cursor && !cursor) {
+    return reply.code(400).send({ error: 'cursor invalido' });
+  }
+  const cutoff = intelConfig.relevance.feed_cutoff;
+
+  const cacheKey = `videos:${channel ?? ''}:${category ?? ''}:${liveRaw ?? ''}:${limit}:${query.cursor ?? ''}`;
+  const cached = await cache.get(cacheKey);
+  if (cached) {
+    reply.header('X-Cache', 'HIT');
+    return JSON.parse(cached) as unknown;
+  }
+
+  const where: string[] = ['COALESCE(vs.relevance_score, 0) >= $1'];
+  const params: unknown[] = [cutoff];
+  if (channel) {
+    params.push(channel);
+    where.push(`v.channel_slug = $${params.length}`);
+  }
+  if (category) {
+    params.push(category);
+    where.push(`vs.primary_category = $${params.length}`);
+  }
+  if (live !== null) {
+    params.push(live);
+    where.push(`v.is_live = $${params.length}`);
+  }
+  if (cursor) {
+    params.push(cursor.publishedAt, cursor.id);
+    where.push(
+      `(v.published_at, v.id) < ($${params.length - 1}, $${params.length})`,
+    );
+  }
+  const whereSql = `WHERE ${where.join(' AND ')}`;
+  const orderSql = 'ORDER BY v.published_at DESC NULLS LAST, v.id DESC';
+  params.push(limit + 1);
+  const { rows } = await pool.query<VideoRow>(
+    `${VIDEO_SELECT} ${whereSql} ${orderSql} LIMIT $${params.length}`,
+    params,
+  );
+
+  const hasMore = rows.length > limit;
+  const page = hasMore ? rows.slice(0, limit) : rows;
+  const last = page[page.length - 1];
+  const body = {
+    videos: page.map(toPublicVideo),
+    next_cursor: hasMore && last ? encodeCursor(last.published_at, last.id) : null,
+  };
+  await cache.set(cacheKey, JSON.stringify(body), 60);
+  reply.header('X-Cache', 'MISS');
+  return body;
+}
+
+app.get('/videos', listVideos);
+app.get('/api/videos', listVideos);
+
+const YOUTUBE_VIDEO_ID_RE = /^[0-9A-Za-z_-]{11}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function getVideo(request: FastifyRequest, reply: FastifyReply) {
+  const { id } = request.params as { id: string };
+  let rows: VideoRow[];
+  if (YOUTUBE_VIDEO_ID_RE.test(id)) {
+    ({ rows } = await pool.query<VideoRow>(`${VIDEO_SELECT} WHERE v.video_id = $1`, [id]));
+  } else if (UUID_RE.test(id)) {
+    ({ rows } = await pool.query<VideoRow>(`${VIDEO_SELECT} WHERE v.id = $1`, [id]));
+  } else {
+    return reply.code(404).send({ error: 'video nao encontrado' });
+  }
+  if (!rows[0]) return reply.code(404).send({ error: 'video nao encontrado' });
+  return toPublicVideo(rows[0]);
+}
+
+app.get('/videos/:id', getVideo);
+app.get('/api/videos/:id', getVideo);
 
 /**
  * Sobe o servidor (PR E): escuta a porta PRIMEIRO e só depois dispara
