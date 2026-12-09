@@ -251,3 +251,167 @@ agrupamento (um artigo pertence a no máximo 1 cluster na Etapa 1).
   a relevância é 0 e o feed continua vazio mesmo com clusters. Em
   produção, após o deploy desta correção, é preciso rodar a classificação
   contra o banco remoto (ou automatizá-la) para o feed mostrar notícias.
+
+---
+
+# Decisões — PR (A) Classificação e ingestão
+
+## POST /ingest assíncrono (202 imediato)
+
+- Antes, o endpoint era síncrono: respondia 200 só depois dos ~121s da
+  coleta. Agora responde **202 imediata** (`{ ok, status: 'accepted',
+  run_id, started_at }`) e a rodada roda em segundo plano. O resumo da
+  rodada (ingestão + classificação) fica em `GET /ingestion/status`
+  (`last_run`; `current_run` mostra a rodada em curso). O contrato antigo
+  (200 com resumo no corpo) foi substituído — os testes de token foram
+  atualizados e o resumo passou a ser lido no status.
+- `run_id` é um UUID gerado no servidor por rodada; não carrega segredo.
+
+## Trava contra execução dupla: LEASE na tabela ingest_lock
+
+- **Escolhido: lease com validade** (`db/migrations/004_ingest_lock.sql`,
+  tabela `ingest_lock`, uma linha id = 1, colunas `run_id`,
+  `started_at`, `locked_until`). Aquisição: UM `UPDATE` atômico —
+  `UPDATE ingest_lock SET run_id, started_at = now(), locked_until =
+  now() + lease WHERE id = 1 AND (locked_until IS NULL OR locked_until
+  < now()) RETURNING id`. Liberação explícita no fim da rodada:
+  `UPDATE ... SET run_id/locked_until = NULL WHERE id = 1 AND run_id =
+  <meu>` (só o dono solta o próprio lease). Sem transação aberta, sem
+  conexão retida, sem estado de sessão: funciona igual por pooler em
+  modo transação, conexão direta ou outro driver.
+- **Lease: 600s** (env `INGEST_LOCK_LEASE_SECONDS`, padrão 10 min),
+  ~5x a rodada mais longa medida (~121s). Se o processo morrer sem
+  liberar, o lease expira sozinho e a próxima rodada assume (no máximo
+  um intervalo de agendamento perdido). O relógio é o do Postgres nas
+  duas pontas (`now()` na aquisição e na expiração): sem skew relógio
+  app/banco. Risco residual documentado: uma rodada que ultrapasse o
+  lease (ex.: feeds travados > 10 min) permitiria uma segunda rodada
+  simultânea — o dedup (`ON CONFLICT`) torna a ingestão dupla benigna,
+  e o caso é improvável com a margem de 5x.
+- **Descartado (1): advisory lock** — `pg_try_advisory_lock(20261208)`
+  numa conexão dedicada, session-level. Produção usa Supabase no
+  Transaction pooler (porta 6543, modo transação): o pooler devolve a
+  sessão entre transações e o lock de sessão se perde silenciosamente.
+  **Provado** contra PgBouncer 1.24.1 local em modo transação
+  (2026-12-08): após `COMMIT` + devolução da sessão, outra conexão
+  pega o MESMO advisory lock; na conexão direta, com a sessão viva, a
+  segunda tentativa falha como esperado.
+- **Descartado (2): transação aberta com row lock** — `BEGIN` +
+  `SELECT ... FOR UPDATE NOWAIT` com a transação retida durante toda a
+  rodada (~2 min). Problemas: (a) prende uma das poucas conexões de
+  servidor do pooler (Supavisor: pool pequeno) em `idle in transaction`
+  — o estado perigoso: bloqueia VACUUM nas tabelas tocadas e nunca
+  volta sozinho; (b) se `idle_in_transaction_session_timeout` for
+  definido (o Supabase não publica um padrão para ele), a transação é
+  abortada no meio da rodada e o row lock é liberado SILENCIOSAMENTE
+  enquanto a rodada continua — o mesmo modo de falha silenciosa que
+  motivou trocar o advisory lock, reintroduzido por outro timeout;
+  (c) `statement_timeout` (role `postgres`: teto de 2 min no Supabase)
+  é NEUTRO entre os dois desenhos — os statements do lease e os da
+  trava por transação são todos < 1s; ele ameaça statements longos
+  dentro da rodada, que rodam noutras conexões de qualquer jeito. O
+  que decide é o risco da transação ociosa longa, não ele.
+- Segunda chamada com rodada em curso: **409** `{ error: 'ingestao em
+  andamento', run_id, started_at, locked_until }`, sem iniciar outra
+  execução. O 409 carrega o `run_id` do dono **inclusive de outra
+  instância** — o lease é dado confirmado, não estado de transação.
+  Teste: duas chamadas simultâneas resultam em 1 execução (202 + 409,
+  `runIngest` chamado 1x); lease detido noutra instância → 409 com o
+  `run_id` do dono; erro na rodada libera o lease (próximo POST aceito).
+- Além do lease, há uma reserva síncrona em memória (`currentRun`
+  setado antes de qualquer `await`): sem ela, duas chamadas simultâneas
+  passariam juntas pela checagem enquanto a primeira aguardava o lease.
+- A trava cobre só o POST /ingest. O worker (`src/worker.ts`) mantém a
+  própria flag em memória e o CLI `ingest:once` não tem trava — fora do
+  escopo desta PR; em produção a ingestão agendada é o POST /ingest via
+  agendador externo.
+
+## Classificação ao fim de cada ingestão
+
+- Ao fim da rodada em segundo plano, `classifyUnscored` (novo export de
+  `src/intelligence/run.ts`) classifica só os artigos sem
+  `article_scores` (ou com conteúdo mudado), reutilizando o classificador
+  existente — sem duplicar lógica de regras/LLM. Só regras por padrão:
+  o LLM entra apenas em modo `auto` quando há `ANTHROPIC_API_KEY`, só
+  para os ambíguos e dentro do teto diário (`LLM_DAILY_COST_LIMIT_USD`,
+  padrão US$ 1,00); sem chave ou com o teto atingido, os ambíguos ficam
+  com o score das regras (`llm_fallback`, logado).
+- O resumo registra `classified`, `ambiguous`, `llmCalls`,
+  `llmFallbacks` e `needsReview` (log `ingest_run_done` e `last_run`).
+- A classificação é best-effort dentro da rodada: se falhar, a ingestão
+  já aconteceu e o erro fica em `last_run.classification.error`; o
+  backfill do deploy cobre os não classificados na próxima publicação.
+
+## Backfill de classificação no deploy
+
+- `src/migrate.ts` roda o backfill de classificação ANTES do backfill de
+  clusters (a ordem importa: o de clusters só cria singletons para
+  artigos acima do corte, e sem score a relevância é 0). Idempotente: a
+  2ª execução classifica 0. Logs `classify_backfill_start/done`.
+- Não foi criado endpoint `/classify`: a classificação só acontece por
+  ingestão, backfill de deploy ou CLI (`npm run classify`).
+
+## Elenco e alvos de mercado em config/squad.json
+
+- Os nomes saíram de `config/relevance.json` (`signals.persons`) para o
+  novo `config/squad.json`: `squad` (elenco/comissão) e `market_targets`
+  (alvos de mercado). O loader (`src/intelligence/config.ts`) soma os
+  dois arrays em `signals.persons` — nas regras, alvo pontua igual a
+  nome de elenco (título +45, trecho +20); a separação documenta o
+  status do nome, não pesos diferentes. Nenhum nome fixo no código: a
+  varredura encontrou só um nome em comentário (`coutinho`, exemplo de
+  fronteira de palavra em `relevance.ts`).
+- Nomes adicionados com base nos artigos ingeridos (não inventados):
+  `breno sales` no elenco ("jovem zagueiro do Vasco da Gama") e
+  `kaio cesar` + `amuzu` nos alvos ("Vasco avançou nas tratativas por
+  Kaio César"; "clube também corre por Amuzu"). Os dois falsos negativos
+  conhecidos da avaliação (score 40 < 50) passam a pontuar >= 50 com o
+  nome no título. Os 23 nomes herdados da Etapa 2 estão intactos.
+- Limitação conhecida: artigos JÁ classificados não são reclassificados
+  pelo backfill (o `content_hash` não mudou — a invalidação é por
+  conteúdo, não por config). Os dois artigos com score 40 continuam com
+  40 até uma reclassificação forçada (`npm run classify -- --force`); em
+  compensação, passam a aparecer como `needs_review` (abaixo).
+
+## Artigos 30–49 marcados para revisão
+
+- Migration `003_needs_review.sql` (001/002 intocadas): coluna
+  `article_scores.needs_review` + índice parcial + **trigger**
+  `BEFORE INSERT OR UPDATE` que mantém a flag (`score BETWEEN 30 AND
+  49`). A trigger — e não o código da aplicação — é a fonte da verdade:
+  qualquer caminho que grave `article_scores` (regras, LLM, backfill)
+  marca/desmarca automaticamente. O UPDATE da migration preenche as
+  linhas existentes.
+- Banda 30–49: zona cinzenta entre o irrelevante claro (< 30) e o corte
+  do feed (>= 50). Exposta em `GET /ingestion/status`
+  (`review.needs_review`, best-effort: null se a migration 003 ainda não
+  rodou), em cada artigo de `GET /clusters/:id` (campo `needs_review`)
+  e no log de classificação (`classify_done.needsReview` /
+  `ingest_run_done.needs_review`).
+- **Fora do feed público por padrão (ordem do Marlon):** artigos
+  `needs_review` NÃO aparecem na resposta pública do `GET /feed` — nem
+  como representantes nem como membros de cluster. O filtro é no SQL do
+  feed (`CLUSTER_LIST_SQL_FEED`: agregado, representante e membros
+  excluem `COALESCE(sc.needs_review, false)`); clusters que ficam
+  vazios após o filtro somem do feed. O detalhe `GET /clusters/:id`
+  continua mostrando a flag (usa o SQL sem filtro) e a contagem
+  continua em `GET /ingestion/status`. Racional: o feed público só
+  mostra o que as regras decidiram com folga (>= 50); a zona cinzenta
+  aguarda revisão humana (ou o LLM) antes de ser exibida.
+
+## Ingestão ignora artigos anteriores à retenção (contadores honestos)
+
+- `storeArticle` (e o caminho dry-run) **não insere** artigos com
+  `published_at` anterior ao corte de retenção (`now() -
+  DATA_RETENTION_DAYS`, o mesmo predicado de `runRetention`):
+  status `too_old`, contador `skippedTooOld` por fonte e no resumo da
+  rodada. Motivo: antes, a rodada inseria 27 e a retenção removia 20 na
+  mesma rodada (backlog do Torcedores com `published_at` anterior a
+  08/11) — e o resumo dizia `inserted: 27`, contando o que não ficou.
+  Agora `inserted` reflete só o que ficou no banco.
+- `published_at` NULL nunca é cortado (a retenção também não o remove —
+  não dá para julgar a idade dele).
+- A retenção ao fim da rodada continua existindo: agora ela só remove
+  artigos que envelheceram ENTRE rodadas (inseridos numa rodada anterior
+  e hoje fora da janela). Não há mais remoção em massa do que a própria
+  rodada acabou de inserir.

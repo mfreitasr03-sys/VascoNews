@@ -20,7 +20,7 @@ import { checkFeedAllowed } from '../robots.js';
 import { fetchRssFeed, type NormalizedArticle } from './rss.js';
 import { fetchYoutubeChannel } from './youtube.js';
 import { normalizeTitle, isDuplicateTitle } from './dedup.js';
-import { runRetention } from './retention.js';
+import { runRetention, retentionCutoff } from './retention.js';
 
 export interface IngestStats {
   source: string;
@@ -30,6 +30,10 @@ export interface IngestStats {
   duplicatesUrl: number;
   duplicatesTitle: number;
   clustered: number;
+  // Artigos com published_at anterior ao corte de retenção: nem entram
+  // no banco (a retenção os removeria na mesma rodada) — não contam
+  // como inseridos. O contador `inserted` reflete só o que ficou.
+  skippedTooOld: number;
   skipped: boolean;
   skipReason?: string;
   error?: string;
@@ -44,15 +48,22 @@ interface DbContext {
   pool: pg.Pool;
   categoryIds: Map<string, string>;
   sourceIds: Map<string, string>;
+  // Corte de retenção (mesmo de runRetention): artigos com published_at
+  // anterior a ele nem são inseridos — a retenção os removeria na mesma
+  // rodada, e o `inserted` mentiria (observado: inserted 27, retenção
+  // removeu 20 na mesma rodada). NULL nunca é cortado (a retenção
+  // também não remove published_at NULL).
+  retentionCutoff: Date;
 }
 
-async function loadDbContext(pool: pg.Pool): Promise<DbContext> {
+async function loadDbContext(pool: pg.Pool, retentionDays: number): Promise<DbContext> {
   const cats = await pool.query<{ id: string; slug: string }>('SELECT id, slug FROM categories');
   const srcs = await pool.query<{ id: string; slug: string }>('SELECT id, slug FROM sources');
   return {
     pool,
     categoryIds: new Map(cats.rows.map((r) => [r.slug, r.id])),
     sourceIds: new Map(srcs.rows.map((r) => [r.slug, r.id])),
+    retentionCutoff: retentionCutoff(retentionDays),
   };
 }
 
@@ -83,9 +94,15 @@ export async function storeArticle(
   ctx: DbContext,
   source: SourceConfig,
   article: NormalizedArticle,
-): Promise<{ status: 'inserted' | 'dup_url' | 'dup_title'; clusterId?: string }> {
+): Promise<{ status: 'inserted' | 'dup_url' | 'dup_title' | 'too_old'; clusterId?: string }> {
   const sourceId = ctx.sourceIds.get(source.slug);
   if (!sourceId) return { status: 'dup_url' };
+  // Antes do corte de retenção: nem insere — a retenção removeria este
+  // artigo na mesma rodada e o `inserted` contaria o que não ficou.
+  // published_at NULL não é cortado (a retenção também não o remove).
+  if (article.publishedAt && article.publishedAt < ctx.retentionCutoff) {
+    return { status: 'too_old' };
+  }
   let inserted;
   try {
     inserted = await ctx.pool.query<{ id: string }>(
@@ -196,7 +213,7 @@ async function updateSourceStatus(
 export async function ingestSource(
   source: SourceConfig,
   ctx: DbContext | null,
-  opts: { maxExcerptChars: number; youtubeApiKey: string | undefined; dryRun: boolean },
+  opts: { maxExcerptChars: number; youtubeApiKey: string | undefined; dryRun: boolean; retentionCutoff: Date },
 ): Promise<IngestStats> {
   const started = Date.now();
   const stats: IngestStats = {
@@ -207,6 +224,7 @@ export async function ingestSource(
     duplicatesUrl: 0,
     duplicatesTitle: 0,
     clustered: 0,
+    skippedTooOld: 0,
     skipped: false,
     durationMs: 0,
   };
@@ -248,6 +266,12 @@ export async function ingestSource(
       const seenHashes = new Set<string>();
       const seenTitles: string[] = [];
       for (const a of articles) {
+        // Mesmo corte do caminho real: artigo anterior à retenção não
+        // conta como inserido nem entra na amostra.
+        if (a.publishedAt && a.publishedAt < opts.retentionCutoff) {
+          stats.skippedTooOld++;
+          continue;
+        }
         if (seenHashes.has(a.urlHash)) {
           stats.duplicatesUrl++;
           continue;
@@ -272,6 +296,7 @@ export async function ingestSource(
       for (const article of articles) {
         const res = await storeArticle(ctx, source, article);
         if (res.status === 'dup_url') stats.duplicatesUrl++;
+        else if (res.status === 'too_old') stats.skippedTooOld++;
         else {
           stats.inserted++;
           if (res.clusterId) stats.clustered++;
@@ -312,7 +337,7 @@ export async function runIngest(opts: {
   let ctx: DbContext | null = null;
   if (!opts.dryRun) {
     const pool = getPool(config.databaseUrl);
-    ctx = await loadDbContext(pool);
+    ctx = await loadDbContext(pool, config.dataRetentionDays);
   }
 
   const results: IngestStats[] = [];
@@ -324,6 +349,7 @@ export async function runIngest(opts: {
           maxExcerptChars: config.maxExcerptChars,
           youtubeApiKey: config.youtubeApiKey,
           dryRun: opts.dryRun,
+          retentionCutoff: ctx?.retentionCutoff ?? retentionCutoff(config.dataRetentionDays),
         }),
       ),
     );
@@ -340,17 +366,20 @@ export async function runIngest(opts: {
       duplicatesUrl: acc.duplicatesUrl + r.duplicatesUrl,
       duplicatesTitle: acc.duplicatesTitle + r.duplicatesTitle,
       clustered: acc.clustered + r.clustered,
+      skippedTooOld: acc.skippedTooOld + (r.skippedTooOld ?? 0),
       errors: acc.errors + (r.error ? 1 : 0),
       skipped: acc.skipped + (r.skipped ? 1 : 0),
     }),
-    { fetched: 0, inserted: 0, duplicatesUrl: 0, duplicatesTitle: 0, clustered: 0, errors: 0, skipped: 0 },
+    { fetched: 0, inserted: 0, duplicatesUrl: 0, duplicatesTitle: 0, clustered: 0, skippedTooOld: 0, errors: 0, skipped: 0 },
   );
   log({ level: 'info', msg: 'ingest_done', dryRun: opts.dryRun, ...totals });
 
   // Etapa 3.5 — retenção (DATA_RETENTION_DAYS, padrão 30): remove artigos
   // com published_at mais antigo que o prazo, ao fim de cada rodada real.
-  // Best-effort: se falhar, só loga — a ingestão não falha por causa dela.
-  // Em dry-run não roda (não toca no banco).
+  // Com o corte na inserção (acima), a retenção aqui só remove artigos
+  // que envelheceram ENTRE rodadas — os inseridos nesta rodada já
+  // passaram pelo corte e ficam. Best-effort: se falhar, só loga — a
+  // ingestão não falha por causa dela. Em dry-run não roda.
   if (!opts.dryRun && ctx) {
     try {
       const retention = await runRetention(ctx.pool, config.dataRetentionDays);

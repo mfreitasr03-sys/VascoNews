@@ -1,5 +1,6 @@
 // relevance.ts — pontuação de relevância Vasco 0-100 por artigo, só com regras
-// baratas (palavras-chave configuráveis em config/relevance.json).
+// baratas (pesos e cortes em config/relevance.json; nomes de pessoas —
+// elenco/comissão e alvos de mercado — em config/squad.json).
 //
 // Bandas (configuráveis):
 //   score >= ambiguous.max -> relevante, decidido pelas regras.
