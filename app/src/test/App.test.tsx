@@ -26,16 +26,38 @@ describe('App', () => {
     vi.unstubAllGlobals();
   });
 
-  it('mostra o disclaimer em todas as telas e as 5 abas', async () => {
+  it('a home mostra a publicidade e as notícias logo abaixo, sem botão de ver feed', async () => {
     vi.stubGlobal('fetch', mockFetch());
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText(/Projeto independente, sem vínculo oficial/)).toBeInTheDocument();
+      expect(
+        screen.getByText('Projeto independente, sem vínculo oficial com o Vasco.'),
+      ).toBeInTheDocument();
     });
+    // Dois selos "Publicidade": Sócio Torcedor + espaço reservado.
+    expect(screen.getAllByText('Publicidade')).toHaveLength(2);
+    expect(screen.getByRole('link', { name: 'QUERO SER SÓCIO' })).toBeInTheDocument();
+    expect(screen.getByText('Espaço reservado')).toBeInTheDocument();
+    // Sem botão/portão: o feed já está na home.
+    expect(
+      screen.queryByRole('button', { name: 'Ver feed completo' }),
+    ).not.toBeInTheDocument();
+    // A lista (vazia) aparece direto na home, abaixo do espaço reservado.
+    await waitFor(() => {
+      expect(screen.getByText('Nenhuma notícia nesta categoria por enquanto.')).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole('heading', { name: 'Últimas do Gigante' }),
+    ).toBeInTheDocument();
+    // Ordem: o espaço reservado vem antes do título do feed.
+    const reserved = screen.getByText('Espaço reservado');
+    const title = screen.getByRole('heading', { name: 'Últimas do Gigante' });
+    expect(
+      reserved.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     for (const label of ['Feed', 'Em alta', 'Buscar', 'Favoritos', 'Config']) {
       expect(screen.getByRole('button', { name: new RegExp(label) })).toBeInTheDocument();
     }
-    expect(screen.getByText('Nenhuma notícia nesta categoria por enquanto.')).toBeInTheDocument();
   });
 
   it('navega para "Em alta" e "Config" e o disclaimer continua visível', async () => {

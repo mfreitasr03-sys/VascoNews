@@ -831,3 +831,34 @@ select:focus-visible {
     width: min(640px, calc(100% - 24px));
   }
 }
+
+/* Home sem cards (3.6e): a aba Feed vira vitrine de publicidade seguida
+   da lista completa de notícias, numa única rolagem. Na home, dois
+   espaços de publicidade e uma linha discreta de aviso; abaixo, o feed. */
+.home-view {
+  display: flex;
+  flex-direction: column;
+}
+
+.disclaimer-line {
+  margin: 0 4px 4px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  text-align: center;
+}
+
+/* Segundo espaço da home sem segundo anunciante (3.6e): caixa neutra, sem
+   copy de patrocinador e sem botão. */
+.sponsor-reserved {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 120px;
+}
+
+.sponsor-reserved-text {
+  margin: 0;
+  font-size: 14px;
+  color: var(--muted);
+}

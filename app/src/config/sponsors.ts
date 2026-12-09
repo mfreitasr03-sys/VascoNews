@@ -47,10 +47,30 @@ export function isSponsorActive(sponsor: Sponsor, now: Date = new Date()): boole
   return true;
 }
 
+/** Patrocinadores ativos, na ordem da lista (ordem = prioridade). */
+export function getActiveSponsors(
+  sponsors: Sponsor[] = SPONSORS,
+  now: Date = new Date(),
+): Sponsor[] {
+  return sponsors.filter((s) => isSponsorActive(s, now));
+}
+
 /** Primeiro patrocinador ativo da lista (ordem = prioridade). */
 export function getActiveSponsor(
   sponsors: Sponsor[] = SPONSORS,
   now: Date = new Date(),
 ): Sponsor | null {
   return sponsors.find((s) => isSponsorActive(s, now)) ?? null;
+}
+
+/**
+ * N-ésimo patrocinador ativo (0 = primeiro). null quando não há.
+ * Usado pelo segundo espaço de publicidade da home (3.6e).
+ */
+export function getActiveSponsorAt(
+  index: number,
+  sponsors: Sponsor[] = SPONSORS,
+  now: Date = new Date(),
+): Sponsor | null {
+  return getActiveSponsors(sponsors, now)[index] ?? null;
 }

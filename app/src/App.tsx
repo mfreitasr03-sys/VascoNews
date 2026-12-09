@@ -7,7 +7,7 @@ import { SearchPage } from './pages/SearchPage';
 import { FavoritesPage } from './pages/FavoritesPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { ClusterDetail } from './components/ClusterDetail';
-import { SponsorBanner } from './components/SponsorBanner';
+import { HomeView } from './components/HomeView';
 
 type Tab = 'feed' | 'trending' | 'search' | 'favorites' | 'settings';
 
@@ -35,6 +35,8 @@ export function App() {
   );
   const [selected, setSelected] = useState<ClusterCard | null>(null);
   const [online, setOnline] = useState(() => navigator.onLine);
+  // Home sem cards (3.6e): a aba Feed mostra a publicidade (HomeView) e,
+  // logo abaixo, a lista completa de notícias — numa única rolagem.
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -94,16 +96,16 @@ export function App() {
         ) : (
           <>
             {tab === 'feed' ? (
-              <SponsorBanner />
+              <>
+                <HomeView />
+                <FeedPage
+                  favoriteIds={favoriteIds}
+                  onToggleFavorite={handleToggleFavorite}
+                  onOpen={openCluster}
+                />
+              </>
             ) : (
               <h1 className="page-title">{TAB_TITLES[tab]}</h1>
-            )}
-            {tab === 'feed' && (
-              <FeedPage
-                favoriteIds={favoriteIds}
-                onToggleFavorite={handleToggleFavorite}
-                onOpen={openCluster}
-              />
             )}
             {tab === 'trending' && (
               <TrendingPage
