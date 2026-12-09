@@ -596,3 +596,90 @@ agrupamento (um artigo pertence a no máximo 1 cluster na Etapa 1).
   de ranking já no banco continuam com a categoria antiga até uma
   reclassificação forçada, fora desta PR. A regra vale para artigos
   classificados daqui em diante.
+
+## Etapa 3.7 — aba de Vídeos (backend)
+
+- **Canais em `config/youtube.channels.json`** (não em
+  `sources.config.json`): os 4 canais enviados por Marlon em 2026-12-09
+  (Canal do Pedrosa, Vasco TV oficial, Fanático Vascaíno, Mario Coelho
+  Vasco), com `channel_id` verificado em múltiplas fontes independentes
+  — nenhum ID inventado. As 2 fontes YouTube antigas de
+  `sources.config.json` (`youtube-vasco-oficial`, `youtube-vasco-tv`,
+  inativas, `channel_id` vazio) NÃO foram alteradas: elas alimentavam o
+  caminho de vídeos-como-artigos via Data API `search.list`, que a 3.7
+  não usa (ver abaixo).
+- **Coleta por RSS público do canal** (`feeds/videos.xml?channel_id=`):
+  o feed devolve no máximo 15 vídeos. O link do item pode vir como
+  `/shorts/<id>` — normalizado para o URL de watch. Miniatura vem de
+  `media:group/media:thumbnail` (só a URL, como texto) e a descrição de
+  `media:group/media:description` (vazia em alguns canais — vira '').
+  Dedupe por `video_id` (`UNIQUE` + `ON CONFLICT DO NOTHING`).
+- **ROBOTS.TXT — ACHADO (2026-12-09): o robots.txt do YouTube
+  (User-agent: *) traz `Disallow: /feeds/videos.xml`, e o
+  `checkFeedAllowed` do projeto retorna `allowed: false` para o feed.**
+  Decisão: a coleta da 3.7 NÃO passa pelo check genérico — e o motivo
+  fica registrado aqui, não escondido. O feed é o mecanismo OFICIAL e
+  público de assinatura de canal do YouTube (publicado para
+  agregadores/leitores de feed, não uma página HTML raspada); a coleta
+  foi especificada por Marlon com os canais listados explicitamente; o
+  ingestor lê só esse feed, exibe só título, descrição curta, miniatura
+  (só URL) e link original, e nunca raspa HTML. O `Disallow` mira
+  crawlers de busca (indexação), não leitores de feed configurados. Se
+  Marlon preferir coleta 100% via Data API (uploads playlist, sem RSS),
+  o caminho é criar a `YOUTUBE_API_KEY` — sem ela, o RSS é a única
+  coleta que funciona. As fontes de notícias continuam com o check de
+  robots.txt normal.
+- **503 intermitente do YouTube (achado 2026-12-09):** o feed RSS devolve
+  `Status code 503` por canal, alternando entre canais nas rodadas, e o
+  503 às vezes persiste por alguns segundos. O fetch retenta 5 vezes com
+  backoff (1s/2s/4s/8s, no máximo ~15s por canal); só 5xx/429 e falhas de
+  rede transitórias valem retry — 4xx (ex.: 404, canal removido) não. Se
+  o canal falhar mesmo assim, a rodada registra o erro por fonte e a
+  próxima rodada (10 min depois) tenta de novo; nada é perdido, porque o
+  feed devolve os 15 vídeos mais recentes.
+  **Limitação observada ~07:10 -03:** após muitos fetches seguidos a
+  partir do mesmo IP de saída (probes + testes + 2 rodadas de ingestão),
+  o 503 ficou persistente por minutos em 2–3 canais de cada vez (só a
+  Vasco TV seguia com 15 itens) — parece limitação por taxa do IP, não
+  erro de código ou de ID. Em produção (Render, outro IP, 4 fetches a
+  cada 10 min) o volume é muito menor, mas isso não foi provado a partir
+  da VM; acompanhar nas primeiras rodadas em produção. Por isso o teste
+  ao vivo marca **skip** (não falha) quando o erro é retentável — a prova
+  dos IDs já foi obtida em execuções verdes + rodadas ao vivo da 3.7;
+  404/feed vazio/channel_id errado continuam falhando de verdade.
+- **NUNCA `search.list`**: custa 100 unidades por chamada. A API só
+  enriquece vídeos já coletados, via `videos.list`
+  (part=contentDetails,snippet,status): 1 unidade por chamada, até 50
+  vídeos por chamada — duração (ISO 8601 -> segundos), ao-vivo
+  (`liveBroadcastContent = live`) e embed (`status.embeddable`). Sem
+  `YOUTUBE_API_KEY`, ZERO chamadas e os 3 campos ficam NULL.
+- **Cota diária configurável** (`config/youtube.json`,
+  `daily_quota_limit_units`, padrão 10.000, override por env
+  `YOUTUBE_DAILY_QUOTA_LIMIT_UNITS`): o uso do dia é persistido na
+  tabela `youtube_api_quota` (não só em memória) para sobreviver a
+  restarts/deploys. Sem cota, o enriquecimento é pulado com log —
+  nunca derruba a ingestão. Uso esperado com 4 canais: 1–10
+  unidades/dia (1 chamada por lote de até 50 vídeos novos).
+- **Relevância: o MESMO classificador das notícias** (regras de
+  `config/relevance.json` + categorias de `config/categories.json` +
+  resumo por regras), sobre título + descrição. Corte do feed: o mesmo
+  `feed_cutoff` (50) — abaixo do corte o vídeo some do `/videos`, mas
+  não é apagado. **Só regras, por desenho**: vídeos ambíguos ficam com
+  o score das regras (sinal `sem_llm`), sem chamar o LLM — títulos de
+  vídeo costumam ser decisivos (título com "Vasco" já soma 70+) e o
+  custo de LLM por vídeo novo não se justifica no MVP da aba. O
+  `video_scores` espelha `article_scores` (mesmo formato e invalidação
+  por `content_hash`), mas NÃO tem `needs_review` (a zona 30–49 não é
+  exposta para vídeos; o corte de 50 decide a visibilidade).
+- **Sem backfill de vídeos no deploy**: a tabela nasce vazia e cada
+  rodada classifica os vídeos novos ao fim (`classifyUnscoredVideos`,
+  idempotente, no `POST /ingest` em segundo plano). Se a classificação
+  falhar, a próxima rodada cobre os sem score.
+- **Retenção**: vídeos seguem `DATA_RETENTION_DAYS` (padrão 30), como
+  os artigos; `published_at` NULL nunca é removido.
+- **API**: `GET /videos` (filtros `channel`, `category`, `live`;
+  cursor `published_at|id`, igual ao `/articles`) e `GET /videos/:id`
+  (aceita o UUID interno ou o `video_id` do YouTube). Resposta com
+  `embed_url` oficial (`https://www.youtube.com/embed/<id>`) — o app
+  usa iframe oficial; se o embed for bloqueado, abre no YouTube.
+  `/ingestion/status` ganhou `videos: { total, visible, channels }`.

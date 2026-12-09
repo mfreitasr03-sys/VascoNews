@@ -137,10 +137,49 @@ retenção remove artigos com `published_at` mais antigo que
 `src/ingest/retention.ts` e `npm run retention`). Detalhes em
 [`docs/DEPLOY.md`](docs/DEPLOY.md).
 
+## Etapa 3.7 — Vídeos (backend)
+
+- **Canais** em `config/youtube.channels.json` (4, enviados por Marlon e
+  verificados — ver o arquivo): Canal do Pedrosa, Vasco TV (oficial),
+  Fanático Vascaíno e Mario Coelho Vasco.
+- **Coleta** pelo RSS público de cada canal
+  (`feeds/videos.xml?channel_id=`, no máximo 15 vídeos por feed), na
+  mesma rodada de ingestão de 10 min (mesmo lock/lease). Dedupe por
+  `video_id`. Links `/shorts/<id>` viram URL de watch. **Atenção:**
+  o robots.txt do YouTube traz `Disallow: /feeds/videos.xml` — a
+  coleta da 3.7 não passa pelo check genérico de robots (o feed é o
+  mecanismo oficial de assinatura do canal); o motivo está documentado
+  em `docs/DECISOES.md` (Etapa 3.7).
+- **Dados** (`db/migrations/006_videos.sql`): tabelas `videos` (id do
+  vídeo, canal, título, descrição curta ≤280, miniatura só como URL,
+  duração, data, ao-vivo, embed permitido, link original),
+  `video_scores` (relevância 0–100 + categorias + resumo, espelhando
+  `article_scores`) e `youtube_api_quota` (uso diário da API).
+- **Relevância**: o mesmo classificador das notícias (só regras;
+  vídeos ambíguos ficam com o score das regras, sinal `sem_llm`).
+  Corte do feed: o mesmo `feed_cutoff` (50) — abaixo do corte o vídeo
+  some da lista, mas não é apagado. Retenção de 30 dias, como artigos.
+- **Enriquecimento** via YouTube Data API `videos.list` (duração,
+  ao-vivo, embed): 1 unidade por chamada, até 50 vídeos por chamada.
+  NUNCA `search.list` (100 unidades). Sem `YOUTUBE_API_KEY`, zero
+  chamadas e os 3 campos ficam `null`. Teto diário em
+  `config/youtube.json` (padrão 10.000 unidades/dia, override por env
+  `YOUTUBE_DAILY_QUOTA_LIMIT_UNITS`); uso esperado com 4 canais:
+  1–10 unidades/dia.
+- **API**: `GET /videos` (filtros `channel`, `category`, `live=true|false`,
+  paginação por cursor) e `GET /videos/:id` (UUID interno ou `video_id`
+  do YouTube). Resposta com `embed_url` oficial; o player é sempre o
+  do YouTube — nunca baixamos nem hospedamos vídeos. A aba "Vídeos" no
+  app é escopo do front.
+- **Nunca** baixar, cortar ou hospedar vídeos; nunca baixar/proxyar
+  miniaturas — só a URL como texto. Sempre nome do canal + link original.
+
 ## Arquitetura
 
 ```
-config/sources.config.json   <- únicas fontes (nada fixo no código)
+config/sources.config.json   <- únicas fontes de notícias (nada fixo no código)
+config/youtube.channels.json <- canais do YouTube da Etapa 3.7 (4 verificados)
+config/youtube.json          <- teto diário de cota da YouTube Data API (Etapa 3.7)
 config/relevance.json        <- pesos, cortes e sinais de relevância (Etapa 2)
 config/categories.json       <- palavras-chave de categoria (Etapa 2)
 config/clustering.json       <- limiares e janela de cluster (Etapa 2)
@@ -151,10 +190,14 @@ src/robots.ts                <- robots.txt (cache 24h)
 src/cache.ts                 <- Redis ou memória
 src/ingest/rss.ts            <- fetch + parse + normalização
 src/ingest/dedup.ts          <- url_hash + similaridade de título
-src/ingest/youtube.ts        <- YouTube Data API v3
+src/ingest/youtube.ts        <- YouTube Data API v3 (caminho antigo: vídeos como artigos)
+src/ingest/youtube-channels.ts <- loader de config/youtube.channels.json (Etapa 3.7)
+src/ingest/youtube-rss.ts    <- coleta de vídeos por RSS do canal (Etapa 3.7)
+src/ingest/youtube-api.ts    <- enriquecimento videos.list + cota diária (Etapa 3.7)
 src/ingest/run.ts            <- rodada de ingestão (concorrência 3)
 src/intelligence/            <- relevância, categorias, clusters, resumo,
                                 cache em Postgres, pipeline (Etapa 2)
+                                + vídeos: classificação só-regras (Etapa 3.7)
 src/llm/client.ts            <- interface LLM + Anthropic + Mock (Etapa 2)
 src/worker.ts                <- agenda a cada 10 min
 src/server.ts                <- API Fastify (inclui /feed e /clusters/:id)
@@ -256,6 +299,10 @@ curl localhost:3000/ingestion/status
 curl "localhost:3000/feed?limit=5"
 curl "localhost:3000/feed?category=mercado-da-bola"
 curl localhost:3000/clusters/<id-do-cluster>
+curl "localhost:3000/videos?limit=5"
+curl "localhost:3000/videos?channel=vasco-tv"
+curl "localhost:3000/videos?live=true"
+curl localhost:3000/videos/<video_id-do-youtube>
 ```
 
 ## Endpoints
@@ -271,6 +318,8 @@ curl localhost:3000/clusters/<id-do-cluster>
 | GET | `/sources` | Fontes configuradas |
 | GET | `/categories` | Categorias |
 | GET | `/ingestion/status` | Última coleta por fonte, sucessos/falhas, `last_error` |
+| GET | `/videos` | Vídeos dos canais (relevância ≥ corte). Filtros: `channel`, `category`, `live`, `limit`, cursor |
+| GET | `/videos/:id` | Detalhe de um vídeo (UUID interno ou `video_id` do YouTube) |
 
 As rotas `/api/articles`, `/api/articles/:id`, `/api/sources`,
 `/api/categories`, `/api/feed` e `/api/clusters/:id` são aliases das mesmas

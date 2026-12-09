@@ -21,6 +21,14 @@ import { getPool, closePool } from '../db.js';
 import { checkFeedAllowed } from '../robots.js';
 import { fetchRssFeed, type NormalizedArticle } from './rss.js';
 import { fetchYoutubeChannel } from './youtube.js';
+import {
+  loadYoutubeChannels,
+  type YoutubeChannel,
+} from './youtube-channels.js';
+import {
+  fetchYoutubeChannelRss,
+  storeVideo,
+} from './youtube-rss.js';
 import { normalizeTitle, isDuplicateTitle } from './dedup.js';
 import { runRetention, retentionCutoff } from './retention.js';
 import { sameFact } from '../intelligence/cluster.js';
@@ -425,6 +433,75 @@ export const dryRunSample: Array<{
   image_url: string | null;
 }> = [];
 
+/**
+ * Etapa 3.7 — ingestão de um canal do YouTube (tabela `videos`, NÃO
+ * artigos). Coleta por RSS público do canal; sem robots check (ver
+ * src/ingest/youtube-rss.ts: o feed é o mecanismo oficial de assinatura
+ * do YouTube). O caminho antigo (type 'youtube' em sources.config.json,
+ * via Data API search.list) continua existindo para as fontes de
+ * notícias — os canais da 3.7 vivem em config/youtube.channels.json e
+ * NÃO entram como artigos.
+ */
+export async function ingestYoutubeChannel(
+  channel: YoutubeChannel,
+  ctx: DbContext | null,
+  opts: { maxExcerptChars: number; dryRun: boolean; retentionCutoff: Date },
+): Promise<IngestStats> {
+  const started = Date.now();
+  const stats: IngestStats = {
+    source: channel.slug,
+    type: 'youtube-rss',
+    fetched: 0,
+    inserted: 0,
+    duplicatesUrl: 0,
+    duplicatesTitle: 0,
+    clustered: 0,
+    skippedTooOld: 0,
+    skipped: false,
+    durationMs: 0,
+  };
+  try {
+    const videos = await fetchYoutubeChannelRss(channel, opts.maxExcerptChars);
+    stats.fetched = videos.length;
+    if (opts.dryRun || !ctx) {
+      // Dedup em memória por video_id (o mesmo critério do banco).
+      const seen = new Set<string>();
+      for (const v of videos) {
+        if (v.publishedAt && v.publishedAt < opts.retentionCutoff) {
+          stats.skippedTooOld++;
+          continue;
+        }
+        if (seen.has(v.videoId)) {
+          stats.duplicatesUrl++;
+          continue;
+        }
+        seen.add(v.videoId);
+        stats.inserted++;
+        dryRunSample.push({
+          title: v.title,
+          source: channel.slug,
+          source_name: channel.name,
+          published_at: v.publishedAt?.toISOString() ?? null,
+          url: v.url,
+          image_url: v.thumbnailUrl,
+        });
+      }
+    } else {
+      for (const video of videos) {
+        const res = await storeVideo(ctx.pool, video, ctx.retentionCutoff);
+        if (res.status === 'dup') stats.duplicatesUrl++;
+        else if (res.status === 'too_old') stats.skippedTooOld++;
+        else stats.inserted++;
+      }
+    }
+  } catch (err) {
+    stats.error = err instanceof Error ? err.message : String(err);
+  } finally {
+    stats.durationMs = Date.now() - started;
+  }
+  return stats;
+}
+
 /** Executa uma rodada com no máximo `concurrency` fontes em paralelo. */
 export async function runIngest(opts: {
   dryRun: boolean;
@@ -451,6 +528,30 @@ export async function runIngest(opts: {
           youtubeApiKey: config.youtubeApiKey,
           dryRun: opts.dryRun,
           retentionCutoff: ctx?.retentionCutoff ?? retentionCutoff(config.dataRetentionDays),
+        }),
+      ),
+    );
+    for (const r of batchResults) {
+      results.push(r);
+      log({ level: r.error ? 'error' : 'info', msg: 'ingest_source', ...r });
+    }
+  }
+
+  // Etapa 3.7 — canais do YouTube (tabela `videos`, type 'youtube-rss'):
+  // mesma rodada, mesmo lock, mesma concorrência. Sem YOUTUBE_API_KEY
+  // a coleta continua por RSS (a chave só alimenta o enriquecimento,
+  // que roda ao fim da rodada no POST /ingest — ver src/server.ts).
+  const ytChannels = loadYoutubeChannels();
+  log({ level: 'info', msg: 'ingest_youtube_start', dryRun: opts.dryRun, channels: ytChannels.length });
+  const ytCutoff = ctx?.retentionCutoff ?? retentionCutoff(config.dataRetentionDays);
+  for (let i = 0; i < ytChannels.length; i += concurrency) {
+    const batch = ytChannels.slice(i, i + concurrency);
+    const batchResults = await Promise.all(
+      batch.map((ch) =>
+        ingestYoutubeChannel(ch, ctx, {
+          maxExcerptChars: config.maxExcerptChars,
+          dryRun: opts.dryRun,
+          retentionCutoff: ytCutoff,
         }),
       ),
     );

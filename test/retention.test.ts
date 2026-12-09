@@ -15,6 +15,8 @@ function makeFakePool() {
     article_clusters: 2,
     favorites: 1,
     articles: 3,
+    video_scores: 2,
+    videos: 2,
     clusters: 1,
   };
   const client = {
@@ -60,6 +62,9 @@ describe('runRetention (pool falso)', () => {
     expect(result.deletedFavorites).toBe(1);
     expect(result.deletedOrphanClusters).toBe(1);
     expect(result.retentionDays).toBe(30);
+    // Etapa 3.7 — vídeos seguem a mesma regra de retenção.
+    expect(result.deletedVideos).toBe(2);
+    expect(result.deletedVideoScores).toBe(2);
 
     const sqls = queries.map((q) => q.sql);
     expect(sqls[0]).toBe('BEGIN');
@@ -71,6 +76,11 @@ describe('runRetention (pool falso)', () => {
     expect(idx('DELETE FROM article_clusters')).toBeLessThan(idx('DELETE FROM articles'));
     expect(idx('DELETE FROM favorites')).toBeLessThan(idx('DELETE FROM articles'));
     expect(idx('DELETE FROM clusters')).toBeGreaterThan(idx('DELETE FROM articles'));
+    // Vídeos: scores antes dos vídeos; vídeos depois dos artigos e
+    // antes dos clusters órfãos.
+    expect(idx('DELETE FROM video_scores')).toBeLessThan(idx('DELETE FROM videos'));
+    expect(idx('DELETE FROM videos')).toBeGreaterThan(idx('DELETE FROM articles'));
+    expect(idx('DELETE FROM videos')).toBeLessThan(idx('DELETE FROM clusters'));
   });
 
   it('o corte respeita o prazo informado (7 dias ≠ 30 dias)', async () => {
@@ -89,6 +99,18 @@ describe('runRetention (pool falso)', () => {
     await runRetention(pool as never, 30);
     const articleDelete = queries.find((q) => q.sql.startsWith('DELETE FROM articles'));
     expect(articleDelete?.sql).toContain('published_at IS NOT NULL');
+  });
+
+  it('nunca apaga vídeos com published_at NULL (mesma regra)', async () => {
+    const { pool, queries } = makeFakePool();
+    await runRetention(pool as never, 30);
+    const videoDelete = queries.find((q) => q.sql.startsWith('DELETE FROM videos'));
+    expect(videoDelete?.sql).toContain('published_at IS NOT NULL');
+    const scoreDelete = queries.find((q) => q.sql.includes('DELETE FROM video_scores'));
+    expect(scoreDelete?.sql).toContain('video_id IN (');
+    expect(scoreDelete?.sql).toContain('SELECT id FROM videos');
+    expect(scoreDelete?.sql).toContain('published_at IS NOT NULL');
+    expect(scoreDelete?.params[0]).toBeInstanceOf(Date);
   });
 
   it('o SQL dos dependentes usa article_id IN (subselect de artigos antigos)', async () => {

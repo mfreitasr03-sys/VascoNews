@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+  <link rel="self" href="https://www.youtube.com/feeds/videos.xml?channel_id=UCYso1FunnN8smnrhdcqpWbQ"/>
+  <id>yt:channel:UCYso1FunnN8smnrhdcqpWbQ</id>
+  <yt:channelId>UCYso1FunnN8smnrhdcqpWbQ</yt:channelId>
+  <title>Canal do Pedrosa</title>
+  <entry>
+    <id>yt:video:zbt5uYGPpSQ</id>
+    <yt:videoId>zbt5uYGPpSQ</yt:videoId>
+    <yt:channelId>UCYso1FunnN8smnrhdcqpWbQ</yt:channelId>
+    <title>LIVE PEDROSA: NOME DE KAIO PANTALEÃO NA MESA | NINO PODE CHEGAR NO VASCO?</title>
+    <link rel="alternate" href="https://www.youtube.com/watch?v=zbt5uYGPpSQ"/>
+    <author><name>Canal do Pedrosa</name></author>
+    <published>2026-12-09T00:14:45+00:00</published>
+    <updated>2026-12-09T00:14:45+00:00</updated>
+    <media:group>
+      <media:title>LIVE PEDROSA: NOME DE KAIO PANTALEÃO NA MESA | NINO PODE CHEGAR NO VASCO?</media:title>
+      <media:content url="https://www.youtube.com/v/zbt5uYGPpSQ?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+      <media:thumbnail url="https://i3.ytimg.com/vi/zbt5uYGPpSQ/hqdefault.jpg" width="480" height="360"/>
+      <media:description>SE INSCREVA, ATIVE O SININHO PARA RECEBER AS NOTIFICAÇÕES DO CANAL DO PEDROSA!</media:description>
+      <media:community>
+        <media:starRating count="404" average="5.00" min="1" max="5"/>
+        <media:statistics views="9062"/>
+      </media:community>
+    </media:group>
+  </entry>
+  <entry>
+    <id>yt:video:35pveEqLGQQ</id>
+    <yt:videoId>35pveEqLGQQ</yt:videoId>
+    <yt:channelId>UCYso1FunnN8smnrhdcqpWbQ</yt:channelId>
+    <title>Os primeiros meses de Lescano pelo Vasco da Gama!</title>
+    <link rel="alternate" href="https://www.youtube.com/shorts/35pveEqLGQQ"/>
+    <author><name>Canal do Pedrosa</name></author>
+    <published>2026-12-07T20:18:28+00:00</published>
+    <updated>2026-12-07T20:18:28+00:00</updated>
+    <media:group>
+      <media:title>Os primeiros meses de Lescano pelo Vasco da Gama!</media:title>
+      <media:content url="https://www.youtube.com/v/35pveEqLGQQ?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+      <media:thumbnail url="https://i4.ytimg.com/vi/35pveEqLGQQ/hqdefault.jpg" width="480" height="360"/>
+      <media:description></media:description>
+    </media:group>
+  </entry>
+  <entry>
+    <id>yt:video:AAAAAAAAAAA</id>
+    <yt:videoId>AAAAAAAAAAA</yt:videoId>
+    <yt:channelId>UCYso1FunnN8smnrhdcqpWbQ</yt:channelId>
+    <link rel="alternate" href="https://www.youtube.com/watch?v=AAAAAAAAAAA"/>
+    <author><name>Canal do Pedrosa</name></author>
+    <published>2026-12-06T10:00:00+00:00</published>
+    <updated>2026-12-06T10:00:00+00:00</updated>
+    <media:group>
+      <media:thumbnail url="https://i4.ytimg.com/vi/AAAAAAAAAAA/hqdefault.jpg" width="480" height="360"/>
+      <media:description>Sem título — descartado.</media:description>
+    </media:group>
+  </entry>
+  <entry>
+    <id>yt:video:BBBBBBBBBBB</id>
+    <yt:videoId>BBBBBBBBBBB</yt:videoId>
+    <yt:channelId>UCaaaaaaaaaaaaaaaaaaaaaa</yt:channelId>
+    <title>Vídeo de outro canal no feed — descartado</title>
+    <link rel="alternate" href="https://www.youtube.com/watch?v=BBBBBBBBBBB"/>
+    <author><name>Outro Canal</name></author>
+    <published>2026-12-05T10:00:00+00:00</published>
+    <updated>2026-12-05T10:00:00+00:00</updated>
+    <media:group>
+      <media:thumbnail url="https://i4.ytimg.com/vi/BBBBBBBBBBB/hqdefault.jpg" width="480" height="360"/>
+      <media:description>ChannelId diferente do canal pedido.</media:description>
+    </media:group>
+  </entry>
+</feed>

@@ -1,10 +1,18 @@
-// youtube.ts — ingestão de vídeos via YouTube Data API v3.
+// youtube.ts — ingestão de vídeos via YouTube Data API v3 (caminho ANTIGO).
 //
 // Sem YOUTUBE_API_KEY: skip gracioso (log + retorno vazio), nunca quebra
 // a ingestão. Com chave: busca os vídeos mais recentes de cada canal
 // configurado (search.list por channelId) e normaliza como artigo.
 // Vídeos entram como artigos com a URL do vídeo; o player é sempre o do
 // YouTube (link original), nunca re-hospedamos o conteúdo.
+//
+// ETAPA 3.7 NÃO USA ESTE MÓDULO: os canais da aba de Vídeos vivem em
+// config/youtube.channels.json e são coletados por RSS
+// (src/ingest/youtube-rss.ts) para a tabela `videos`; a API só
+// enriquece (videos.list — 1 unidade/chamada) em
+// src/ingest/youtube-api.ts. Este módulo permanece para as fontes
+// type 'youtube' de config/sources.config.json (hoje as 2 inativas) —
+// search.list (100 unidades/chamada) é evitado pelo desenho da 3.7.
 
 import { canonicalUrl, urlHash } from './dedup.js';
 import { truncateExcerpt } from './rss.js';

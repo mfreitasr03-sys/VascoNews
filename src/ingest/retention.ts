@@ -19,6 +19,10 @@
 //     mesmo sem representante.
 //   - Artigos com published_at NULL nunca são removidos (não dá para
 //     julgar a idade deles).
+//   - Etapa 3.7: vídeos (tabela videos + video_scores) seguem a MESMA
+//     regra — published_at anterior ao corte sai, NULL nunca sai —
+//     com contagem própria no resultado (deletedVideos /
+//     deletedVideoScores).
 //
 // Quando roda: ao fim de cada rodada de ingestão (runIngest, não-dry-run),
 // numa transação, em best-effort — se a retenção falhar, a ingestão NÃO
@@ -42,6 +46,9 @@ export interface RetentionResult {
   deletedClusterLinks: number;
   deletedFavorites: number;
   deletedOrphanClusters: number;
+  // Etapa 3.7 — vídeos (mesma regra: published_at NULL nunca sai).
+  deletedVideos: number;
+  deletedVideoScores: number;
 }
 
 function log(event: Record<string, unknown>): void {
@@ -91,6 +98,20 @@ export async function runRetention(
       `DELETE FROM articles WHERE published_at IS NOT NULL AND published_at < $1`,
       [cutoff],
     );
+    // Etapa 3.7 — vídeos antigos: scores primeiro (video_scores referencia
+    // videos(id) ON DELETE CASCADE, mas a contagem explícita é auditoria),
+    // depois os vídeos. published_at NULL nunca é removido, como artigos.
+    const videoScores = await client.query(
+      `DELETE FROM video_scores WHERE video_id IN (
+         SELECT id FROM videos
+          WHERE published_at IS NOT NULL AND published_at < $1
+       )`,
+      [cutoff],
+    );
+    const videos = await client.query(
+      `DELETE FROM videos WHERE published_at IS NOT NULL AND published_at < $1`,
+      [cutoff],
+    );
     // Clusters órfãos: sem nenhum artigo vinculado restante.
     const orphanClusters = await client.query(
       `DELETE FROM clusters
@@ -106,6 +127,8 @@ export async function runRetention(
       deletedClusterLinks: clusterLinks.rowCount ?? 0,
       deletedFavorites: favorites.rowCount ?? 0,
       deletedOrphanClusters: orphanClusters.rowCount ?? 0,
+      deletedVideos: videos.rowCount ?? 0,
+      deletedVideoScores: videoScores.rowCount ?? 0,
     };
   } catch (err) {
     await client.query('ROLLBACK').catch(() => undefined);
