@@ -11,8 +11,8 @@ export function ArticleCard({ article }: { article: PublicArticle }) {
 
   return (
     <article className="card" aria-label={article.title}>
-      {image && (
-        <a href={article.url} target="_blank" rel="noopener noreferrer" aria-label={`Abrir na fonte original: ${article.title}`}>
+      {image ? (
+        <a href={article.url} target="_blank" rel="noopener noreferrer" aria-label={`Abrir na fonte: ${article.title}`}>
           <img
             className="card-thumb"
             src={image}
@@ -20,6 +20,12 @@ export function ArticleCard({ article }: { article: PublicArticle }) {
             loading="lazy"
             onError={() => setImgBroken(true)}
           />
+        </a>
+      ) : (
+        <a href={article.url} target="_blank" rel="noopener noreferrer" aria-label={`Abrir na fonte: ${article.title}`}>
+          <div className="card-thumb-fallback" aria-hidden="true">
+            <span>{categoryLabel(article.category?.slug)}</span>
+          </div>
         </a>
       )}
       <div className="card-body">
@@ -41,7 +47,7 @@ export function ArticleCard({ article }: { article: PublicArticle }) {
             target="_blank"
             rel="noopener noreferrer"
           >
-            Ler na fonte original
+            Ler na fonte
           </a>
         </div>
       </div>

@@ -11,7 +11,7 @@ import { formatFullDate, formatRelative } from '../lib/format';
 import { SkeletonList } from './Skeleton';
 
 // Detalhe do cluster: resumo + todos os artigos (fontes) do mesmo fato.
-// Cada artigo tem seu próprio link "Ler na fonte original".
+// Cada artigo tem seu próprio link "Ler na fonte".
 export function ClusterDetail({
   cluster,
   onClose,
@@ -98,7 +98,7 @@ export function ClusterDetail({
               target="_blank"
               rel="noopener noreferrer"
             >
-              Ler na fonte original
+              Ler na fonte
             </a>
           </li>
         ))}
