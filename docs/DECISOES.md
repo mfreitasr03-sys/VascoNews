@@ -683,3 +683,28 @@ agrupamento (um artigo pertence a no máximo 1 cluster na Etapa 1).
   `embed_url` oficial (`https://www.youtube.com/embed/<id>`) — o app
   usa iframe oficial; se o embed for bloqueado, abre no YouTube.
   `/ingestion/status` ganhou `videos: { total, visible, channels }`.
+
+# Decisões — PR P0-B1/B4/B5: cache do feed/sources/categories + paralelização do status
+
+- **Cache de leitura (P0-B1/B5)**: `GET /feed`, `/sources` e `/categories`
+  passam a usar o `Cache` existente (`src/cache.ts`, memória com
+  fallback para Redis quando `REDIS_URL` está configurado), no mesmo
+  padrão já usado em `/articles` e `/videos`: TTL de 60 s
+  (`CACHE_TTL_SECONDS`, exportado de `src/server.ts`), chaves
+  determinísticas (`feed:<category>:<limit>:<cursor>`, `sources`,
+  `categories`) e header `X-Cache: HIT/MISS`. Os aliases `/api/*`
+  compartilham a chave com a rota sem `/api` (mesmo conteúdo).
+  Contrato das respostas preservado integralmente; o SQL do `/feed`
+  não foi tocado e o N+1 continua existindo (fica para a próxima PR).
+- **Limitação de frescor (documentada, sem invalidação nesta PR)**:
+  um artigo/cluster novo pode levar até 60 s para aparecer no feed.
+  Aceitável porque o feed já era atualizado só a cada rodada de
+  ingestão (10 min) e as três rotas são públicas e só de leitura —
+  não há dado privado em cache entre usuários. A invalidação por
+  evento (ao fim da ingestão) fica para uma PR futura.
+- **Paralelização do `/ingestion/status` (P0-B4)**: as quatro
+  consultas independentes (sources, contagem needs_review, total de
+  vídeos, vídeos visíveis) rodam em `Promise.all`, cada uma com seu
+  próprio try/catch — best-effort preservado: a falha de uma vira
+  `null` sem derrubar as demais; só a consulta de sources continua
+  propagando o erro, como antes.
