@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { storeArticle } from '../src/ingest/run.js';
+import { loadIntelligenceConfig } from '../src/intelligence/config.js';
 import type { NormalizedArticle } from '../src/ingest/rss.js';
 import type { SourceConfig } from '../src/config.js';
 
@@ -32,11 +33,17 @@ const article: NormalizedArticle = {
 };
 
 function ctxWith(poolQuery: (sql: string) => Promise<unknown>) {
+  // Estes testes abortam antes da vinculação de cluster (dup_url ou
+  // erro no INSERT), mas o DbContext exige clustering + persons — os
+  // valores reais da config (o que a produção passa via loadDbContext).
+  const intel = loadIntelligenceConfig();
   return {
     pool: { query: poolQuery } as never,
     categoryIds: new Map([['geral', 'cat-geral']]),
     sourceIds: new Map([['espn-futebol', 'src-espn-futebol']]),
     retentionCutoff: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000),
+    clustering: intel.clustering,
+    persons: intel.relevance.signals.persons,
   };
 }
 

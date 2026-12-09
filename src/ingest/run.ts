@@ -1,7 +1,9 @@
 // run.ts — orquestra uma rodada de ingestão de todas as fontes ativas.
 //
-// - RSS: checa robots.txt, busca o feed, normaliza, dedup por url_hash e por
-//   similaridade de título (janela de 48h), grava no Postgres.
+// - RSS: checa robots.txt, busca o feed, normaliza, dedup por url_hash,
+//   vincula ao cluster do mesmo fato (regra de clustering em
+//   config/clustering.json: Jaccard >= 0,5 no título, ou nome próprio
+//   compartilhado com Jaccard >= 0,25, janela de 72h), grava no Postgres.
 // - YouTube: sem YOUTUBE_API_KEY ou sem channel_id, skip gracioso.
 // - Concorrência: no máximo 3 fontes em paralelo.
 // - --dry-run: não toca no banco; só busca + normaliza + dedup em memória e
@@ -21,6 +23,11 @@ import { fetchRssFeed, type NormalizedArticle } from './rss.js';
 import { fetchYoutubeChannel } from './youtube.js';
 import { normalizeTitle, isDuplicateTitle } from './dedup.js';
 import { runRetention, retentionCutoff } from './retention.js';
+import { sameFact } from '../intelligence/cluster.js';
+import {
+  loadIntelligenceConfig,
+  type ClusteringConfig,
+} from '../intelligence/config.js';
 
 export interface IngestStats {
   source: string;
@@ -54,36 +61,74 @@ interface DbContext {
   // removeu 20 na mesma rodada). NULL nunca é cortado (a retenção
   // também não remove published_at NULL).
   retentionCutoff: Date;
+  // Regra de clustering da ingestão (config/clustering.json) + nomes
+  // próprios para a comparação por entidades (config/squad.json, via
+  // loader — a MESMA lista que o clustering em lote usa). Antes, a
+  // vinculação na ingestão usava só Jaccard >= 0,85 em 48h (dedup) e
+  // ignorava nomes próprios: dois artigos do mesmo fato com Jaccard
+  // baixo (ex.: 0,33 no par Robert Renan) viravam singletons separados
+  // e só o `npm run cluster` os uniria — que não roda sozinho em
+  // produção. O limiar de DEDUP (0,85, src/ingest/dedup.ts) NÃO mudou:
+  // ele decide duplicata, não cluster.
+  clustering: ClusteringConfig;
+  persons: string[];
 }
 
 async function loadDbContext(pool: pg.Pool, retentionDays: number): Promise<DbContext> {
   const cats = await pool.query<{ id: string; slug: string }>('SELECT id, slug FROM categories');
   const srcs = await pool.query<{ id: string; slug: string }>('SELECT id, slug FROM sources');
+  const intel = loadIntelligenceConfig();
   return {
     pool,
     categoryIds: new Map(cats.rows.map((r) => [r.slug, r.id])),
     sourceIds: new Map(srcs.rows.map((r) => [r.slug, r.id])),
     retentionCutoff: retentionCutoff(retentionDays),
+    clustering: intel.clustering,
+    persons: intel.relevance.signals.persons,
   };
 }
 
+/**
+ * Primeiro artigo na janela que trata do MESMO FATO que o título novo,
+ * pela regra de clustering (config/clustering.json): Jaccard do título
+ * >= title_threshold, OU nomes próprios compartilhados com Jaccard >=
+ * entity_title_threshold — sempre dentro de window_hours. É a mesma
+ * regra do clustering em lote (src/intelligence/cluster.ts, sameFact);
+ * a ingestão usava só o limiar de dedup (0,85, 48h) e ignorava nomes.
+ */
 async function findSimilarInWindow(
   pool: pg.Pool,
   title: string,
+  publishedAt: Date | null,
   excludeUrlHash: string,
+  clustering: ClusteringConfig,
+  persons: string[],
 ): Promise<{ id: string; title: string; clusterId: string | null } | null> {
-  const { rows } = await pool.query<{ id: string; title: string; cluster_id: string | null }>(
-    `SELECT a.id, a.title, ac.cluster_id
+  const { rows } = await pool.query<{
+    id: string;
+    title: string;
+    published_at: Date | null;
+    cluster_id: string | null;
+  }>(
+    `SELECT a.id, a.title, a.published_at, ac.cluster_id
        FROM articles a
        LEFT JOIN article_clusters ac ON ac.article_id = a.id
-      WHERE a.published_at >= now() - interval '48 hours'
+      WHERE a.published_at >= now() - make_interval(hours => $2)
         AND a.url_hash <> $1
       ORDER BY a.published_at DESC
       LIMIT 500`,
-    [excludeUrlHash],
+    [excludeUrlHash, clustering.window_hours],
   );
+  const incoming = { id: '', title, excerpt: '', publishedAt, relevance: 0 };
   for (const row of rows) {
-    if (isDuplicateTitle(title, row.title)) {
+    const candidate = {
+      id: row.id,
+      title: row.title,
+      excerpt: '',
+      publishedAt: row.published_at ? new Date(row.published_at) : null,
+      relevance: 0,
+    };
+    if (sameFact(incoming, candidate, clustering, persons)) {
       return { id: row.id, title: row.title, clusterId: row.cluster_id };
     }
   }
@@ -152,8 +197,16 @@ export async function storeArticle(
     );
   }
 
-  // Dedup por similaridade de título (janela 48h) -> vínculo de cluster.
-  const similar = await findSimilarInWindow(ctx.pool, article.title, article.urlHash);
+  // Vínculo de cluster: mesmo fato pela regra de clustering
+  // (config/clustering.json — título OU nome próprio compartilhado).
+  const similar = await findSimilarInWindow(
+    ctx.pool,
+    article.title,
+    article.publishedAt,
+    article.urlHash,
+    ctx.clustering,
+    ctx.persons,
+  );
   if (similar) {
     let clusterId = similar.clusterId;
     if (!clusterId) {
@@ -173,13 +226,17 @@ export async function storeArticle(
     );
     return { status: 'inserted', clusterId };
   }
-  // Sem artigo similar: cluster de 1 (singleton). Todo artigo pertence a um
-  // cluster, mesmo sozinho — antes, só artigos com par similar (Jaccard
-  // >= 0,85) ganhavam cluster e o /feed ficava vazio quando nenhum par
-  // atingia o limiar (observado em produção em 2026-12-08: 284 artigos,
-  // 0 clusters). A visibilidade continua decidida pelo corte de relevância
-  // no /feed (config/relevance.json: feed_cutoff); o cluster sozinho não
-  // torna o artigo visível. O limiar de similaridade NÃO mudou (0,85).
+  // Sem artigo do mesmo fato: cluster de 1 (singleton). Todo artigo
+  // pertence a um cluster, mesmo sozinho — antes, só artigos com par
+  // similar (Jaccard >= 0,85) ganhavam cluster e o /feed ficava vazio
+  // quando nenhum par atingia o limiar (observado em produção em
+  // 2026-12-08: 284 artigos, 0 clusters). A visibilidade continua
+  // decidida pelo corte de relevância no /feed
+  // (config/relevance.json: feed_cutoff); o cluster sozinho não torna o
+  // artigo visível. O limiar de DEDUP (0,85, src/ingest/dedup.ts) NÃO
+  // mudou; o que mudou é a vinculação: ela segue config/clustering.json
+  // (título >= 0,5, ou nome próprio compartilhado com título >= 0,25,
+  // janela 72h) — antes era só o limiar de dedup (0,85, 48h).
   const clusterId = await createSingletonCluster(ctx.pool, articleId, article.title);
   return { status: 'inserted', clusterId };
 }
