@@ -1,25 +1,27 @@
 /* Vasco News PWA — mobile-first. Tema escuro é o padrão; claro via
    [data-theme="light"] no <html>. Sem escudo nem marcas de terceiros.
    Visual 3.6a: fundo preto + dourado #f2a007, títulos em Oswald (caixa
-   alta) e corpo em Archivo, via @fontsource (pacote local, sem CDN). */
+   alta) e corpo em Archivo, via @fontsource (pacote local, sem CDN).
+   Visual 3.6d: o acento dourado vira vermelho — #e30613 (fechado, para
+   títulos grandes e botões) e #ff5252 (vivo, para textos pequenos e
+   etiquetas) no tema escuro; #b3000f para texto/link no tema claro. */
 
 :root {
   /* --accent: cor de texto/link sobre o fundo. --accent-solid: fundo de
-     botão preenchido com texto escuro. Dourado #f2a007 sobre preto
-     #0b0b0c tem contraste ~7:1; o botão dourado com texto #0b0b0c
-     também fica ~7:1. No tema claro o dourado puro sobre branco
-     reprova (~2.1:1), por isso os links usam um dourado escuro
-     (#8a5f00, ~5.2:1 sobre #f4f4f1) e o #f2a007 fica só nos
-     preenchimentos com texto escuro. */
+     botão preenchido. Vermelho vivo #ff5252 sobre preto #0b0b0c tem
+     contraste ~6:1; o botão vermelho fechado #e30613 com texto branco
+     fica ~4,9:1. No tema claro o texto/link usa um vermelho escuro
+     (#b3000f, ~6,4:1 sobre #f4f4f1) e o #e30613 fica nos preenchimentos
+     com texto branco. (Contrastes calculados, não medidos em ferramenta.) */
   --radius: 18px;
   --tap: 44px;
 }
 
 html[data-theme='dark'] {
   color-scheme: dark;
-  --accent: #f2a007;
-  --accent-solid: #f2a007;
-  --accent-contrast: #0b0b0c;
+  --accent: #ff5252;
+  --accent-solid: #e30613;
+  --accent-contrast: #ffffff;
   --bg: #0b0b0c;
   --surface: #17171a;
   --surface-2: #1e1e22;
@@ -36,9 +38,9 @@ html[data-theme='dark'] {
 
 html[data-theme='light'] {
   color-scheme: light;
-  --accent: #8a5f00;
-  --accent-solid: #f2a007;
-  --accent-contrast: #141416;
+  --accent: #b3000f;
+  --accent-solid: #e30613;
+  --accent-contrast: #ffffff;
   --bg: #f4f4f1;
   --surface: #ffffff;
   --surface-2: #ececea;
@@ -181,6 +183,7 @@ select:focus-visible {
 /* Títulos em Oswald, caixa alta (3.6a). */
 .brand-name,
 .page-title,
+.feed-title,
 .card-title,
 .detail-title,
 .detail-subtitle,
@@ -192,7 +195,19 @@ select:focus-visible {
   letter-spacing: 0.03em;
 }
 
-/* Hero do feed (3.6a, só na aba Feed). */
+/* Título compacto da seção do feed (3.6d) — o "Últimas do Gigante" saiu
+   do hero e vive aqui, acima dos filtros. */
+.feed-title {
+  margin: 4px 4px 12px;
+  font-size: 22px;
+}
+
+.feed-title-accent {
+  color: var(--accent);
+}
+
+/* Hero do feed (3.6a, só na aba Feed). Na 3.6d ele vira o fallback do
+   espaço de patrocínio: aparece só quando não há patrocinador ativo. */
 .hero {
   margin: 8px 4px 16px;
   padding: 22px 18px 20px;
@@ -201,8 +216,8 @@ select:focus-visible {
   background:
     linear-gradient(
       135deg,
-      rgba(242, 160, 7, 0.14),
-      rgba(242, 160, 7, 0) 55%
+      rgba(227, 6, 19, 0.16),
+      rgba(227, 6, 19, 0) 55%
     ),
     var(--surface);
 }
@@ -229,7 +244,7 @@ select:focus-visible {
   line-height: 1.15;
 }
 
-.hero-gold {
+.hero-accent {
   color: var(--accent);
 }
 
@@ -237,6 +252,57 @@ select:focus-visible {
   margin: 0;
   font-size: 14px;
   color: var(--muted);
+}
+
+/* Banner de patrocínio no lugar do hero (3.6d, só na aba Feed).
+   Mesmo tamanho e posição do hero que substitui. */
+.sponsor-banner {
+  margin: 8px 4px 16px;
+  padding: 20px 18px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background:
+    linear-gradient(
+      135deg,
+      rgba(227, 6, 19, 0.18),
+      rgba(227, 6, 19, 0) 55%
+    ),
+    var(--surface);
+}
+
+.sponsor-label {
+  display: block;
+  margin-bottom: 10px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.sponsor-title {
+  margin: 0 0 6px;
+  font-family: 'Oswald', 'Archivo', system-ui, sans-serif;
+  font-weight: 700;
+  font-size: 30px;
+  line-height: 1.15;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.sponsor-title-accent {
+  color: var(--accent);
+}
+
+.sponsor-sub {
+  margin: 0 0 14px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.sponsor-cta:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
 }
 
 /* Filtros e chips */
@@ -272,7 +338,7 @@ select:focus-visible {
 }
 
 .chip-category {
-  background: rgba(242, 160, 7, 0.14);
+  background: rgba(227, 6, 19, 0.14);
   color: var(--accent);
   font-weight: 700;
 }
@@ -309,7 +375,7 @@ select:focus-visible {
   cursor: pointer;
 }
 
-/* Card sem imagem: textura escura com a categoria em dourado (3.6a).
+/* Card sem imagem: textura escura com a categoria em vermelho vivo (3.6d).
    Mesma altura da thumb, nos dois temas. */
 .card-thumb-fallback {
   display: flex;
@@ -333,7 +399,7 @@ select:focus-visible {
   font-size: 20px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: #f2a007;
+  color: #ff5252;
 }
 
 .card-body {
