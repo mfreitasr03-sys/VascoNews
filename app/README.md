@@ -115,7 +115,8 @@ Medido no build de produção:
 ```
 app/
   index.html            <- título, meta, manifest
-  public/icon.svg       <- ícone (monograma VN, sem escudo)
+  public/icon.svg       <- ícone (faixa branca com VN em vermelho, sem escudo)
+  public/logo.svg       <- logo (faixa branca, VASCO NEWS em vermelho, Portal independente)
   public/robots.txt     <- Allow: / (SEO)
   src/main.tsx          <- entrada
   src/App.tsx           <- header, abas, detalhe, tema, online/offline
