@@ -73,6 +73,10 @@ export function classifyCategories(
   excerpt: string,
   relevant: boolean,
   cfg: CategoryConfig,
+  // Nomes do elenco (config/squad.json, só `squad` — NÃO alvos de mercado):
+  // sem eles a regra de desempenho não se aplica (comportamento antigo).
+  // O chamador de produção (src/intelligence/run.ts) passa cfg.squad.squad.
+  squadNames: string[] = [],
 ): CategoryResult {
   const scores: Record<string, number> = {};
   for (const c of cfg.categories) scores[c.slug] = 0;
@@ -91,6 +95,33 @@ export function classifyCategories(
     scores[c.slug] =
       titleCounts[c.slug] * cfg.title_weight +
       excerptCounts[c.slug] * cfg.excerpt_weight;
+  }
+
+  // Desempenho de jogador do elenco -> Jogo (PR categorias-e-imagens).
+  // Exige NOME DO ELENCO + SINAL DE DESEMPENHO EM CAMPO (cfg.player_performance)
+  // NO TÍTULO — o trecho não conta. Trechos trazem elogio genérico e
+  // boilerplate de SEO ("Destaque do Vasco na temporada, ... veja. O post
+  // ... apareceu primeiro em ..."), que promoveria indevidamente a Jogo
+  // uma notícia de treino nas férias ("De férias, Robert Renan treina em
+  // clube de Brasília", eval-30, rotulado bastidores). A manchete define
+  // do que a notícia trata. Se houver qualquer palavra-chave de mercado, o
+  // mercado ganha e o bônus NÃO se aplica: "Jogadas de Igor Formiga,
+  // cogitado no Vasco" (Igor Formiga é do elenco, mas 'cogitado' é mercado)
+  // continua mercado, não jogo. E "Jogadas de Kaio Pantaleão, cogitado no
+  // Vasco" nem chega aqui como jogador: Kaio Pantaleão não está no elenco.
+  // O bônus (2 acertos no título) faz jogo vencer o ranking sem apagar os
+  // demais scores — as secundárias continuam calculadas normalmente.
+  const marketScore = scores['mercado-da-bola'] ?? 0;
+  if (marketScore === 0 && squadNames.length > 0) {
+    const text = ` ${titleNorm} `;
+    const perfKeywords = cfg.player_performance?.keywords ?? [];
+    const hasPlayer = squadNames.some((n) => wordRe(normalizeTitle(n)).test(text));
+    const hasPerf = perfKeywords.some((k) => wordRe(normalizeTitle(k)).test(text));
+    if (hasPlayer && hasPerf) {
+      const bonus = 2 * cfg.title_weight;
+      scores['jogo'] = Math.max(scores['jogo'] ?? 0, bonus);
+      titleScores['jogo'] = Math.max(titleScores['jogo'] ?? 0, bonus);
+    }
   }
 
   const priority = cfg.priority;

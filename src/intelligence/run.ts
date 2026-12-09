@@ -307,7 +307,9 @@ function finishWithRules(
   method: ScoreRow['relevance_method'] = 'rules',
 ): ScoreRow {
   const relevant = isFeedVisible(score, cfg.relevance);
-  const cats = classifyCategories(row.title, row.excerpt, relevant, cfg.categories);
+  // Nomes do elenco para a regra de desempenho de jogador -> Jogo
+  // (config/squad.json, só `squad`; alvos de mercado não contam).
+  const cats = classifyCategories(row.title, row.excerpt, relevant, cfg.categories, cfg.squad.squad);
   return {
     article_id: row.id,
     relevance_score: score,

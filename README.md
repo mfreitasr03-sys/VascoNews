@@ -290,7 +290,7 @@ Edite **apenas** `config/sources.config.json` e rode `npm run seed`:
   "type": "rss",
   "feed_url": "https://exemplo.com/feed/",
   "site_url": "https://exemplo.com/",
-  "category": "geral",
+  "category": "outros",
   "fetch_interval_minutes": 10,
   "active": true
 }
