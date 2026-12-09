@@ -8,7 +8,7 @@
 
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 
-const { fakePool, mockRunIngest, mockClassify } = vi.hoisted(() => {
+const { fakePool, mockRunIngest, mockClassify, mockCtl } = vi.hoisted(() => {
   const fakePool = {
     query: async (sql: string) => {
       if (sql.includes('SELECT 1')) return { rows: [{ '?column?': 1 }] };
@@ -20,8 +20,11 @@ const { fakePool, mockRunIngest, mockClassify } = vi.hoisted(() => {
     },
     on: () => undefined,
   };
+  // mockCtl.delayMs permite ao teste do aviso de meio-lease simular uma
+  // rodada lenta sem mudar o comportamento dos demais testes (400 ms).
+  const mockCtl = { delayMs: 400 };
   const mockRunIngest = vi.fn(async () => {
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise((r) => setTimeout(r, mockCtl.delayMs));
     return [
       {
         source: 'vasco-noticias',
@@ -45,7 +48,7 @@ const { fakePool, mockRunIngest, mockClassify } = vi.hoisted(() => {
     spentUsd: 0,
     needsReview: 1,
   }));
-  return { fakePool, mockRunIngest, mockClassify };
+  return { fakePool, mockRunIngest, mockClassify, mockCtl };
 });
 
 vi.mock('../src/db.js', () => ({
@@ -206,5 +209,31 @@ describe('POST /ingest assíncrono + trava (PR A)', () => {
     expect(second.json().run_id).not.toBe(first.json().run_id);
     await waitForRun(second.json().run_id as string);
     expect(mockRunIngest).toHaveBeenCalledTimes(2);
+  });
+
+  it('avisa no log quando a rodada passa da metade do lease', async () => {
+    // Lease de 1s -> metade = 500 ms; rodada mockada de 900 ms passa
+    // da metade e o aviso ingest_run_exceeds_half_lease deve aparecer.
+    // Nos demais testes o lease é o padrão (600s) e o aviso não dispara.
+    const prevLease = process.env.INGEST_LOCK_LEASE_SECONDS;
+    const prevDelay = mockCtl.delayMs;
+    process.env.INGEST_LOCK_LEASE_SECONDS = '1';
+    mockCtl.delayMs = 900;
+    const warnSpy = vi.spyOn(app.log, 'warn');
+    try {
+      const res = await app.inject({ method: 'POST', url: '/ingest', headers: HEADERS });
+      expect(res.statusCode).toBe(202);
+      await waitForRun(res.json().run_id as string);
+      const warns = warnSpy.mock.calls.map((c) => c[0] as Record<string, unknown>);
+      expect(warns.some((w) => w.msg === 'ingest_run_exceeds_half_lease')).toBe(true);
+      const warned = warns.find((w) => w.msg === 'ingest_run_exceeds_half_lease')!;
+      expect(warned.lease_seconds).toBe(1);
+      expect(warned.half_lease_ms).toBe(500);
+    } finally {
+      warnSpy.mockRestore();
+      mockCtl.delayMs = prevDelay;
+      if (prevLease === undefined) delete process.env.INGEST_LOCK_LEASE_SECONDS;
+      else process.env.INGEST_LOCK_LEASE_SECONDS = prevLease;
+    }
   });
 });

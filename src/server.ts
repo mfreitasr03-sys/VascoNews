@@ -300,6 +300,24 @@ async function runIngestInBackground(
   runId: string,
   startedAt: string,
 ): Promise<void> {
+  // Aviso quando a rodada passa da metade do lease (padrão 300s): se a
+  // rodada se aproximar da validade do lease, outra rodada pode assumir
+  // quando ele expirar — o aviso no log deixa o caso visível antes que
+  // isso aconteça. O timer dispara durante a rodada (não só no fim) e é
+  // cancelado no finally; unref para não segurar o processo.
+  const leaseSeconds = ingestLockLeaseSeconds();
+  const halfLeaseMs = (leaseSeconds * 1000) / 2;
+  const startedAtMs = Date.now();
+  const halfLeaseTimer = setTimeout(() => {
+    app.log.warn({
+      msg: 'ingest_run_exceeds_half_lease',
+      run_id: runId,
+      lease_seconds: leaseSeconds,
+      half_lease_ms: halfLeaseMs,
+      elapsed_ms: Date.now() - startedAtMs,
+    });
+  }, halfLeaseMs);
+  halfLeaseTimer.unref?.();
   try {
     const results = await runIngest({ dryRun: false });
     const ingest = summarizeIngest(results);
@@ -325,6 +343,8 @@ async function runIngestInBackground(
     app.log.info({
       msg: 'ingest_run_done',
       run_id: runId,
+      duration_ms: Date.now() - startedAtMs,
+      lease_seconds: leaseSeconds,
       ...ingest.summary,
       classified: (classification as { classified?: number })?.classified ?? null,
       ambiguous: (classification as { ambiguous?: number })?.ambiguous ?? null,
@@ -341,6 +361,7 @@ async function runIngestInBackground(
       error: msg,
     };
   } finally {
+    clearTimeout(halfLeaseTimer);
     if (currentRun?.runId === runId) currentRun = null;
     // Liberação explícita do lease (só se eu ainda for o dono). Se o
     // processo morrer antes daqui, o lease expira sozinho.
