@@ -848,6 +848,31 @@ select:focus-visible {
   text-align: center;
 }
 
+/* Faixa fotográfica da torcida (3.8c, opção A): entre a publicidade e o
+   "Últimas do Gigante". Mesma moldura do banner de patrocínio; a foto
+   reserva o espaço com aspect-ratio antes de carregar (lazy). */
+.torcida-photo {
+  margin: 8px 4px 16px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  overflow: hidden;
+}
+
+.torcida-photo img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 780 / 519;
+}
+
+.torcida-photo figcaption {
+  padding: 8px 12px 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  text-align: center;
+}
+
 /* Segundo espaço da home sem segundo anunciante (3.6e): caixa neutra, sem
    copy de patrocinador e sem botão. */
 .sponsor-reserved {
@@ -862,3 +887,4 @@ select:focus-visible {
   font-size: 14px;
   color: var(--muted);
 }
+
