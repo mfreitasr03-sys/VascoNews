@@ -6,7 +6,6 @@ import {
 } from '../lib/storage';
 import { categoryLabel } from '../types';
 import { formatRelative } from '../lib/format';
-import { Disclaimer } from '../components/Disclaimer';
 
 // Favoritos: só localStorage nesta etapa (ver lib/storage.ts).
 // A sincronização com a tabela `favorites` do backend depende de auth,
@@ -17,7 +16,6 @@ export function FavoritesPage() {
 
   return (
     <div>
-      <Disclaimer />
       <p className="page-note">
         Salvos neste aparelho. Quando houver conta, os favoritos passam a
         sincronizar com o servidor.

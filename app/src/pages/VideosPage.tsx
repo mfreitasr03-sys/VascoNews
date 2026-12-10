@@ -5,7 +5,6 @@ import { VIDEO_CHANNELS, categoryLabel } from '../types';
 import { VideoCard } from '../components/VideoCard';
 import { VideoPlayer } from '../components/VideoPlayer';
 import { SkeletonList } from '../components/Skeleton';
-import { Disclaimer } from '../components/Disclaimer';
 import { FilterMenu } from '../components/FilterMenu';
 
 // Aba Vídeos (Etapa 3.7, front): GET /videos do backend (PR #16) com
@@ -35,6 +34,7 @@ export function VideosPage() {
   const [selected, setSelected] = useState<PublicVideo | null>(null);
   const [categories, setCategories] = useState<CategoryInfo[]>(FALLBACK_CATEGORIES);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const playerRef = useRef<HTMLDivElement | null>(null);
 
   const load = useCallback(
     async (opts: { reset: boolean; ch: string | null; cat: string | null; live: boolean }) => {
@@ -111,6 +111,15 @@ export function VideosPage() {
     observer.observe(el);
     return () => observer.disconnect();
   }, [loadMore]);
+
+  // Etapa 3.8e: ao abrir o player (play ou "Assistir"), rola a página até
+  // ele — antes a tela ficava parada e o usuário podia achar que o vídeo
+  // não estava rodando. Os dois pontos de entrada passam por `selected`.
+  useEffect(() => {
+    if (selected) {
+      playerRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    }
+  }, [selected]);
 
   const hasFilters = channel !== null || category !== null || liveOnly;
 
@@ -191,9 +200,11 @@ export function VideosPage() {
         original. Nada é baixado nem hospedado aqui.
       </p>
 
-      {selected && <VideoPlayer video={selected} onClose={() => setSelected(null)} />}
-
-      <Disclaimer />
+      {selected && (
+        <div ref={playerRef}>
+          <VideoPlayer video={selected} onClose={() => setSelected(null)} />
+        </div>
+      )}
 
       {error && !loading && (
         <div className="error-box" role="alert">

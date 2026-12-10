@@ -3,7 +3,6 @@ import { fetchArticles, fetchSources } from '../api';
 import type { PublicArticle, SourceInfo } from '../types';
 import { ArticleCard } from '../components/ArticleCard';
 import { SkeletonList } from '../components/Skeleton';
-import { Disclaimer } from '../components/Disclaimer';
 
 // Busca: usa o ?q= do backend (full-text em português sobre o índice
 // do Postgres). Busca artigos, não clusters — o backend não tem busca
@@ -86,7 +85,6 @@ export function SearchPage({ onOpen }: { onOpen: (article: PublicArticle) => voi
 
   return (
     <div>
-      <Disclaimer />
       <form
         className="search-form"
         role="search"

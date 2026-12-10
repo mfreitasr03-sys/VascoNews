@@ -33,27 +33,29 @@ describe('App', () => {
     vi.unstubAllGlobals();
   });
 
-  it('a home mostra a publicidade e as notícias logo abaixo, sem botão de ver feed', async () => {
+  it('a home mostra só a foto da torcida e as notícias logo abaixo, sem publicidade e sem aviso', async () => {
     vi.stubGlobal('fetch', mockFetch());
     render(<App />);
     await waitFor(() => {
-      expect(
-        screen.getByText('Projeto independente, sem vínculo oficial com o Vasco.'),
-      ).toBeInTheDocument();
+      expect(screen.getByText('A torcida no estádio')).toBeInTheDocument();
     });
-    // Um selo "Publicidade": só o espaço reservado (o card do Sócio
-    // Gigante saiu da home na Etapa 3.8d; a foto da torcida abre a home).
-    expect(screen.getAllByText('Publicidade')).toHaveLength(1);
+    // Sem publicidade na home (Etapa 3.8e): nem selo "Publicidade", nem
+    // espaço reservado, nem card do Sócio Gigante.
+    expect(screen.queryByText('Publicidade')).not.toBeInTheDocument();
+    expect(screen.queryByText('Espaço reservado')).not.toBeInTheDocument();
     expect(
       screen.queryByRole('link', { name: 'QUERO SER SÓCIO' }),
     ).not.toBeInTheDocument();
-    expect(screen.getByText('Espaço reservado')).toBeInTheDocument();
-    expect(screen.getByText('A torcida no estádio')).toBeInTheDocument();
+    // Sem aviso (Etapa 3.8e): só o tagline do cabeçalho permanece.
+    expect(
+      screen.queryByText(/Projeto independente, sem vínculo oficial/),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('Portal independente · não oficial')).toBeInTheDocument();
     // Sem botão/portão: o feed já está na home.
     expect(
       screen.queryByRole('button', { name: 'Ver feed completo' }),
     ).not.toBeInTheDocument();
-    // A lista (vazia) aparece direto na home, abaixo do espaço reservado.
+    // A lista (vazia) aparece direto na home, abaixo da foto.
     await waitFor(() => {
       expect(screen.getByText('Nenhuma notícia nesta categoria por enquanto.')).toBeInTheDocument();
     });
@@ -63,25 +65,30 @@ describe('App', () => {
     // Os filtros vivem no menu do hambúrguer, ao lado do título.
     expect(screen.getByRole('button', { name: 'Filtros' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Jogo' })).not.toBeInTheDocument();
-    // Ordem: o espaço reservado vem antes do título do feed.
-    const reserved = screen.getByText('Espaço reservado');
+    // Ordem: a foto abre a home, antes do título do feed.
+    const caption = screen.getByText('A torcida no estádio');
+    const figure = caption.closest('figure');
+    if (!figure) throw new Error('figura da foto não encontrada');
     const title = screen.getByRole('heading', { name: 'Últimas do Gigante' });
     expect(
-      reserved.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING,
+      figure.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     for (const label of ['Feed', 'Vídeos', 'Buscar', 'Favoritos', 'Config']) {
       expect(screen.getByRole('button', { name: new RegExp(label) })).toBeInTheDocument();
     }
   });
 
-  it('navega para "Vídeos" e "Config" e o disclaimer continua visível', async () => {
+  it('navega para "Vídeos" e "Config" sem aviso em nenhuma aba', async () => {
     vi.stubGlobal('fetch', mockFetch());
     render(<App />);
     await waitFor(() => {
-      expect(
-        screen.getAllByText(/Projeto independente, sem vínculo oficial/).length,
-      ).toBeGreaterThan(0);
+      expect(screen.getByText('A torcida no estádio')).toBeInTheDocument();
     });
+    // Etapa 3.8e: o aviso saiu de todas as páginas — só o tagline do
+    // cabeçalho ("Portal independente · não oficial") permanece.
+    expect(
+      screen.queryByText(/Projeto independente, sem vínculo oficial/),
+    ).not.toBeInTheDocument();
     // Etapa 3.7: a aba "Vídeos" substitui a "Em alta" na barra inferior.
     expect(
       screen.queryByRole('button', { name: /Em alta/ }),
@@ -90,7 +97,9 @@ describe('App', () => {
     await waitFor(() => {
       expect(screen.getByText(/Nenhum vídeo ainda/)).toBeInTheDocument();
     });
-    expect(screen.getAllByText(/Projeto independente, sem vínculo oficial/).length).toBeGreaterThan(0);
+    expect(
+      screen.queryByText(/Projeto independente, sem vínculo oficial/),
+    ).not.toBeInTheDocument();
     // Os filtros dos vídeos também vivem no menu do hambúrguer.
     expect(screen.getByRole('button', { name: 'Filtros' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Vasco TV' })).not.toBeInTheDocument();
@@ -99,14 +108,35 @@ describe('App', () => {
     expect(screen.getByRole('heading', { name: 'Configurações' })).toBeInTheDocument();
     expect(screen.getByText('Alertas por tema')).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: /Alertas de Jogo/ })).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Projeto independente, sem vínculo oficial/),
+    ).not.toBeInTheDocument();
   });
 
   it('o tema padrão é escuro', async () => {
     vi.stubGlobal('fetch', mockFetch());
     render(<App />);
     await waitFor(() => {
-      expect(screen.getAllByText(/Projeto independente/).length).toBeGreaterThan(0);
+      expect(screen.getByText('A torcida no estádio')).toBeInTheDocument();
     });
+    expect(document.documentElement.dataset.theme).toBe('dark');
+  });
+
+  it('a troca de tema vive na aba Config, não no cabeçalho', async () => {
+    vi.stubGlobal('fetch', mockFetch());
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('A torcida no estádio')).toBeInTheDocument();
+    });
+    // Etapa 3.8e: o botão de tema saiu do cabeçalho.
+    expect(
+      screen.queryByRole('button', { name: /Mudar para modo/ }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Config/ }));
+    expect(screen.getByRole('heading', { name: 'Aparência' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Claro' }));
+    expect(document.documentElement.dataset.theme).toBe('light');
+    fireEvent.click(screen.getByRole('button', { name: 'Escuro' }));
     expect(document.documentElement.dataset.theme).toBe('dark');
   });
 
@@ -153,9 +183,7 @@ describe('App', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<App />);
     await waitFor(() => {
-      expect(
-        screen.getAllByText(/Projeto independente, sem vínculo oficial/).length,
-      ).toBeGreaterThan(0);
+      expect(screen.getByText('A torcida no estádio')).toBeInTheDocument();
     });
     fireEvent.click(screen.getByRole('button', { name: /Buscar/ }));
     fireEvent.change(screen.getByLabelText('Buscar notícias'), {

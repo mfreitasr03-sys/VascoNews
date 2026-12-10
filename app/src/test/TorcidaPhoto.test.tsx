@@ -21,20 +21,19 @@ describe('TorcidaPhoto', () => {
     expect(screen.getByText('A torcida no estádio')).toBeInTheDocument();
   });
 
-  it('na home, a foto abre a home, como primeiro filho, antes do espaço reservado e da linha de aviso', () => {
+  it('na home, a foto abre a home sozinha — sem publicidade e sem linha de aviso', () => {
     render(<HomeView />);
     const caption = screen.getByText('A torcida no estádio');
     const figure = caption.closest('figure');
     if (!figure) throw new Error('figura da foto não encontrada');
     expect(figure?.parentElement?.firstElementChild).toBe(figure);
-    const disclaimer = screen.getByText(
-      'Projeto independente, sem vínculo oficial com o Vasco.',
-    );
+    // Etapa 3.8e: o espaço reservado de publicidade e a linha de aviso
+    // saíram da home — só a foto permanece.
+    expect(screen.queryByText('Espaço reservado')).not.toBeInTheDocument();
+    expect(screen.queryByText('Publicidade')).not.toBeInTheDocument();
     expect(
-      figure.compareDocumentPosition(disclaimer) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(screen.getByText('Espaço reservado')).toBeInTheDocument();
+      screen.queryByText('Projeto independente, sem vínculo oficial com o Vasco.'),
+    ).not.toBeInTheDocument();
   });
 
   it('na home, o card do Sócio Gigante não é mais renderizado', () => {
