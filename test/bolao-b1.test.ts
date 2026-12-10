@@ -514,6 +514,15 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     // total Ana/Zeca — o nome não decide nada.
     await createProfile('token-usuario-d', 'Ana', '(21) 99999-0013');
     await createProfile('token-usuario-f', 'Celia', '(21) 99999-0014');
+    // B5, achado nº 2: o ranking só soma pontos de jogo
+    // 'finished' com placar — os 4 jogos usados aqui são marcados
+    // como finalizados (2x1) antes de receber as linhas de
+    // apuração; sem isso, o filtro os zeraria.
+    await pool.query(
+      `UPDATE bolao_matches SET status = 'finished', home_score = 2, away_score = 1
+        WHERE id = ANY($1::uuid[])`,
+      [[matchIds[0], matchIds[1], matchIds[2], matchIds[3]]],
+    );
     const predD = await insertPrediction(USER_D, matchIds[0]);
     await insertScoring(predD, 10, 10, 0, 0);
     const predA = await insertPrediction(USER_A, matchIds[0]);

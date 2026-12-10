@@ -102,6 +102,36 @@ export interface BolaoSyncSummary {
   skipped_blocks?: number;
   /** Só na FERJ: blocos bem formados de outra competição, ignorados. */
   ignored_other_competitions?: number;
+  /**
+   * Só na FERJ (B5, gatilho da apuração): o que a apuração
+   * automática fez ao fim da rodada. Ausente quando a rodada não
+   * chegou à fase de apuração (ex.: erro de layout antes do upsert).
+   */
+  scoring?: BolaoSyncScoringSummary;
+}
+
+/**
+ * Apuração automática ao fim do sync FERJ (B5): um registro por
+ * jogo finalizado com resultado presente na rodada. `matches_total`
+ * é o número de jogos candidatos (finalizados com placar no lote
+ * buscado); `matches_skipped` conta os pulados — edição 'draft'
+ * (a apuração só vale em edição aberta ou fechada) ou jogo sem
+ * resultado apurável; `matches_failed` conta erros de apuração
+ * (não derrubam o sync — vão para o log como
+ * bolao_sync_score_failed). `skipped_reason` explica o pulo quando
+ * todos os candidatos foram pulados pelo mesmo motivo (null nos
+ * demais casos).
+ */
+export interface BolaoSyncScoringSummary {
+  matches_total: number;
+  matches_scored: number;
+  matches_already_scored: number;
+  matches_corrected: number;
+  matches_skipped: number;
+  matches_failed: number;
+  points_awarded: number;
+  points_adjusted: number;
+  skipped_reason: string | null;
 }
 
 export interface BolaoSyncStatus {

@@ -36,6 +36,7 @@ import pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { scoreBolaoMatch, scoreBolaoEdition, computeBolaoPoints } from '../src/bolao/score.js';
+import { openBolaoEdition, closeBolaoEdition } from '../src/bolao/editions.js';
 
 const DATABASE_URL =
   process.env.DATABASE_URL ?? 'postgres: <redacted>';
@@ -399,27 +400,53 @@ describe.skipIf(!dbAvailable)('bolão B4 — apuração (Postgres real)', () => 
     expect(await countHistory(matchIds.m5)).toBe(2);
   });
 
-  it('(j) CLI bolao:score --match apura e --match inexistente sai 1', async () => {
-    // m7 já foi apurado na edição (i): o CLI prova a idempotência
-    // por fora do processo (already_scored = 1, scored = 0).
-    const out = execFileSync(
-      'npx',
-      ['tsx', 'src/bolao/score-cli.ts', '--match', matchIds.m7],
-      { env: { ...process.env, DATABASE_URL }, timeout: 60000, encoding: 'utf8' },
-    );
-    const summary = JSON.parse(out) as Record<string, unknown>;
-    expect(summary.ok).toBe(true);
-    expect(summary.match_id).toBe(matchIds.m7);
-    expect(summary.predictions_scored).toBe(0);
-    expect(summary.predictions_already_scored).toBe(1);
+  it('(j) CLI bolao:score --match apura e --match inexistente sai 1', { timeout: 60000 }, async () => {
+    // B5: o CLI só apura edição 'open' ou 'closed' — abre a
+    // edição (draft até aqui) e fecha ao fim, para não deixar uma
+    // edição 'open' viva no banco compartilhado (o teste (i) da B3
+    // parte 2 assume que não há outra edição aberta). A abertura
+    // pode recusar com 'outra edicao ja esta aberta' se outro
+    // arquivo em paralelo tem a sua aberta (a B5 abre as suas) —
+    // espera até a vez.
+    let opened: Awaited<ReturnType<typeof openBolaoEdition>> | null = null;
+    for (let attempt = 0; attempt < 120; attempt++) {
+      const r = await openBolaoEdition(pool, editionId);
+      if (r.ok) {
+        opened = r;
+        break;
+      }
+      if (r.error !== 'outra edicao ja esta aberta') {
+        throw new Error(`abertura recusada: ${r.error}`);
+      }
+      if (attempt === 119) throw new Error('outra edicao segue aberta apos 30 s');
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    expect(opened?.ok).toBe(true);
+    try {
+      // m7 já foi apurado na edição (i): o CLI prova a idempotência
+      // por fora do processo (already_scored = 1, scored = 0).
+      const out = execFileSync(
+        'npx',
+        ['tsx', 'src/bolao/score-cli.ts', '--match', matchIds.m7],
+        { env: { ...process.env, DATABASE_URL }, timeout: 60000, encoding: 'utf8' },
+      );
+      const summary = JSON.parse(out) as Record<string, unknown>;
+      expect(summary.ok).toBe(true);
+      expect(summary.match_id).toBe(matchIds.m7);
+      expect(summary.predictions_scored).toBe(0);
+      expect(summary.predictions_already_scored).toBe(1);
 
-    expect(() =>
-      execFileSync('npx', ['tsx', 'src/bolao/score-cli.ts', '--match', randomUUID()], {
-        env: { ...process.env, DATABASE_URL },
-        timeout: 60000,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }),
-    ).toThrow();
+      expect(() =>
+        execFileSync('npx', ['tsx', 'src/bolao/score-cli.ts', '--match', randomUUID()], {
+          env: { ...process.env, DATABASE_URL },
+          timeout: 60000,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }),
+      ).toThrow();
+    } finally {
+      const closed = await closeBolaoEdition(pool, editionId);
+      expect(closed.ok).toBe(true);
+    }
   });
 });

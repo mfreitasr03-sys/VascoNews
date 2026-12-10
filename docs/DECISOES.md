@@ -1807,7 +1807,7 @@ sai exit 1 — a doc foi alinhada com o comportamento real
 (exit 0 quando apura; exit 1 em erro de argumento,
 jogo/edição inexistente, jogo sem resultado ou falha de banco).
 
-**Testes em `test/bolao-b4-followup.test.ts` (7 testes (a)–(f),
+**Testes em `test/bolao-b4-followup.test.ts` (6 testes (a)–(f),
 dados sintéticos):** o caso do auditor 16 → 3 com e sem --force
 (original intacto + 4 lançamentos de ajuste); --force sem
 mudanças (already_scored, sem lançamento novo); pontualidade na
@@ -1825,3 +1825,193 @@ histórico volta vazio; (4) corrida B3↔B4 (palpite editado no meio
 da apuração pode pontuar com o placar antigo — janela de
 milissegundos, sem FOR UPDATE na leitura da B3 nem revalidação
 antes do COMMIT).
+
+## Bolão — B5: operação (gatilho, abertura/fechamento, achados nº 2, 3, 4 e 7)
+
+**Motivo:** a apuração existe (B4) e a correção existe
+(follow-up #37), mas nada disso era automático nem operado: a
+apuração só rodava por CLI manual, a edição nascia `draft` e
+nunca mudava de status, e quatro achados da revisão de terceira
+via da PR #36 estavam pendentes. A B5 liga a operação: o sync
+apura sozinho, a edição tem ciclo de vida operado por endpoints
+de admin, e os achados são fechados. Sem migration nova. Nada
+em `app/`, nada em `.github/workflows/`.
+
+### 1. Gatilho da apuração no fim do sync (decisão central)
+
+Quando o sync da FERJ registra resultado de jogo finalizado,
+esse jogo é apurado automaticamente no fim do mesmo sync
+(`src/bolao/sync-ferj.ts`, fase 6), via `scoreBolaoMatch`. Só
+apura jogo finalizado COM placar; jogo sem resultado não apura
+(nada inventado). Re-apuração é idempotente: jogo já apurado
+volta como `already_scored`, sem duplicar pontos nem histórico.
+
+Se o sync rodar com `--force` e re-registrar o placar de um
+jogo já apurado, a re-apuração roda automaticamente COM
+`--force`: os pontos são corrigidos e o ajuste fica no
+histórico (mesma semântica do follow-up #37). Jogo finalizado
+que já estava registrado antes desta rodada (sem re-registro)
+também entra como candidato com `forceScore: false` — assim,
+uma edição aberta depois do resultado é apurada no sync
+seguinte sem ação manual.
+
+**Falha de apuração não derruba o sync:** se a apuração de um
+jogo falhar, o erro é logado (`bolao_sync_score_failed`) e o
+jogo conta em `matches_failed`; o sync continua ok. O resumo
+do sync ganha o bloco opcional `scoring`
+(`BolaoSyncScoringSummary` em `src/bolao/sync.ts`):
+`matches_total`, `matches_scored`,
+`matches_already_scored`, `matches_corrected`,
+`matches_skipped`, `matches_failed`, `points_awarded`,
+`points_adjusted` e `skipped_reason` (só preenchido quando
+houve ao menos um jogo pulado).
+
+**Limitação documentada:** só são apurados os jogos
+finalizados presentes no lote buscado (visão do mês + backfill
+de 7 dias). Um jogo finalizado fora desse lote não é apurado
+nesta rodada — o CLI `bolao:score --edition` cobre esse caso
+(apuração manual por edição).
+
+**Edição `draft` não apura no gatilho:** jogos de edição em
+preparação são pulados (`matches_skipped`, motivo cita
+`draft`); no sync seguinte à abertura, são apurados sem ação
+manual.
+
+### 2. Abertura e fechamento de edições
+
+Novo `src/bolao/editions.ts` (`openBolaoEdition` /
+`closeBolaoEdition`) e endpoints de admin em `src/server.ts`
+(mesma autenticação `INGEST_TOKEN` do sync):
+`POST /bolao/admin/editions/:id/open` e
+`POST /bolao/admin/editions/:id/close` (também sob `/api/`).
+
+Cadeia estrita: `draft → open` e `open → closed`, só. Recusas
+(409): fechar `draft` ("abra antes de fechar"), abrir
+`closed` (não há reabertura), abrir/fechar edição já nesse
+status, e abrir enquanto outra edição está `open` (só uma
+edição `open` por vez — `is_current` ficaria ambíguo).
+Códigos: 400 id malformado, 404 inexistente, 409 transição
+inválida. As transições são serializadas com
+`LOCK TABLE bolao_editions IN SHARE ROW EXCLUSIVE MODE`
+dentro da transação (ação de operador, rara, milissegundos;
+sem advisory lock de sessão — inseguro no pooler em modo
+transação, conforme o comentário do lock de ingestão em
+`src/server.ts`).
+
+**Edição fechada não aceita palpite novo:** `POST
+/bolao/predictions` em edição `closed` devolve 409 ("edicao
+encerrada"). **Edição `draft` ACEITA palpite** (decisão B5):
+o Carioca 2027 nasce `draft` no sync e os palpites são
+coletados antes da abertura; a abertura é o marcador
+operacional de que a edição vale pontos. O fechamento não
+apaga nada: palpites, apuração e histórico permanecem; o
+ranking continua consultável; a apuração manual por CLI segue
+funcionando em edição fechada.
+
+**Apuração só em edição `open`/`closed` — o portão fica nos
+pontos de entrada, NÃO dentro de `scoreBolaoMatch` (decisão
+deliberada):** o gatilho do sync pula edições `draft` e o CLI
+recusa edição `draft` (exit 1, `{ok: false, reason: 'edicao em
+preparacao (draft)...'}`). Motivo: impor o portão dentro de
+`scoreBolaoMatch` obrigaria os seeds dos testes da B4 e do
+follow-up a usar edições `open`, e uma edição `open` viva de
+outro arquivo de teste rodando em paralelo quebra o teste (i)
+da B3 parte 2 ("sem edição open, a vigente é a draft mais
+recente" — `is_current` é global). Provado por reprodução:
+B3 parte 2 + follow-up juntos falhavam (i)
+deterministicamente com seed `open`; com os seeds de volta a
+`draft` e o portão nos pontos de entrada, a suite passa.
+
+### 3. Achados da terceira via fechados nesta PR
+
+**Nº 2 — pontos órfãos: DECISÃO — filtrar o ranking por jogo
+finalizado.** `GET /bolao/ranking` faz LEFT JOIN de
+`bolao_scoring` com o filtro `m.status = 'finished' AND
+scores NOT NULL` na condição do JOIN (não no WHERE): o
+usuário cujos pontos somem continua aparecendo, com 0, em vez
+de desaparecer. Só é alcançável por manipulação direta no
+banco (o sync nunca reverte `finished`); é reversível — se o
+jogo voltar a `finished`, os pontos voltam sem re-apuração.
+`GET /bolao/me/history` NÃO filtra: é a trilha de auditoria
+(inclui os ajustes de correção).
+
+**Nº 3 — usuário só com palpites tardios: DECISÃO — aparece
+no ranking com 0.** A base do ranking mudou de
+`bolao_scoring` para `bolao_predictions` (todos os
+participantes da edição) com LEFT JOIN para a apuração;
+`scored_predictions` conta as linhas de apuração e os pontos
+são COALESCE para 0. Quem participou aparece; quem não
+pontuou aparece com 0.
+
+**Nº 4 — corrida B3↔B4: travada com lock na linha do jogo.**
+`POST /bolao/predictions` agora roda numa transação curta:
+leitura do jogo com `FOR UPDATE` → checagem do lock (inclui
+edição fechada) → checagem do perfil → upsert → COMMIT.
+`scoreBolaoMatch` lê o jogo com o mesmo `FOR UPDATE` dentro
+da sua transação, então os dois caminhos se serializam por
+jogo: ou o palpite entra primeiro e é apurado com o valor
+novo, ou a apuração entra primeiro e o palpite é recusado
+(jogo `finished`). Transações curtas (milissegundos) — não a
+transação longa ociosa descartada no comentário do lock de
+ingestão.
+
+**Nº 7 — leitura do jogo fora da transação: corrigido.**
+`scoreBolaoMatch` agora lê o jogo DENTRO da transação
+(`BEGIN` → `SELECT ... FOR UPDATE` → validação → apuração →
+`COMMIT`); retornos antecipados fazem ROLLBACK; o ROLLBACK do
+catch é defensivo (`.catch(() => undefined)`) para não
+mascarar o erro original. Nenhuma regra de pontuação mudou.
+
+### 4. Regulamento
+
+`docs/REGULAMENTO.md` documenta as regras que já valem no
+código (pontuação, desempate, palpite tardio, correção com
+`--force`, sorteio, prêmios, cadastro, idade mínima, gratuidade
+e caráter promocional). Uma pendência operacional permanece
+aberta e está declarada no regulamento sem inventar nada:
+**o procedimento do sorteio público** (data, formato e
+registro do resultado) ainda será definido antes do anúncio
+do pódio.
+
+**Testes em `test/bolao-b5.test.ts` (10 testes (a)–(j), dados
+sintéticos + cliente FERJ falso):** (a) gatilho apura jogo
+finalizado automaticamente, 2ª rodada sem duplicação; (b)
+correção automática após sync `--force` (A 2x1 10→0, B 1x2
+0→3, `points_adjusted` -7, histórico com 4 lançamentos: 2
+originais + 2 ajustes seq 1); (c) `draft` pula a apuração e
+apura na rodada após a abertura; (d) transições com recusas;
+(e) endpoints HTTP de admin (401/400/404/409) + fechada
+bloqueia palpite, `draft`/`open` aceitam; (f) ranking sem
+pontos órfãos (jogo fora de `finished` → [0,0]; voltando →
+[3,0]); (g) usuário só com palpite tardio aparece com 0; (h)
+corrida: POST HTTP bloqueado pelo lock do jogo, depois 409
+após o `finished` commitar, palpite inalterado; (i) 5
+chamadas simultâneas de `scoreBolaoMatch` — uma apura,
+quatro `already_scored`, sem erros nem duplicatas; (j) CLI
+recusa `draft` (exit 1) e apura depois da abertura.
+Ajustes em testes existentes: B4 (j) e follow-up (e) abrem a
+edição (com retry em "outra edicao ja esta aberta") antes do
+CLI e fecham depois; B1 (h) marca os 4 jogos como `finished`
+2x1 antes de inserir as linhas de apuração (filtro nº 2); B3
+parte 2 (i) ganhou espera por polling (até 30s) por nenhuma
+edição `open` antes de afirmar (estado global, sensível a
+arquivos paralelos).
+
+**Evidência de testes (2026-12-10):** build 0 erros; B5
+dirigidos 10/10; 7 arquivos do bolão juntos 90/90; suite
+completa com `DATABASE_URL` exportado: 427 passou / 0 falhou
+/ 5 pulados (rodadas 2 e 6; só o `ai-cache` pré-existente
+falha em nível de arquivo — guarda "banco sem artigos").
+Outras rodadas mostraram flakiness paralela pré-existente
+(rodada 1: B5 (g) falhou 1x; rodada 3: colapso sistêmico com
+9 arquivos falhando, incluindo arquivos não tocados, e 62
+pulados; rodada 5: B5 (f)/(g)/(h)) — nenhum dos casos se
+reproduziu isolado, no subconjunto do bolão ou nas rodadas
+limpas; registrado honestamente no corpo da PR.
+
+**Pendentes após a B5:** F6 (horários exatos e IDs de filtro
+2027 da FERJ, para janeiro); procedimento do sorteio público
+(data/formato/registro); passos manuais B1 de Marlon
+(Supabase URL Configuration; Render `SUPABASE_URL` /
+`SUPABASE_ANON_KEY`); follow-ups baixos da B1; remoção futura
+do campo legado `points_scorer` de `GET /bolao/me/history`.

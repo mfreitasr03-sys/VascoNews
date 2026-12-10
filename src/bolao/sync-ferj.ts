@@ -53,6 +53,24 @@
 //      adiado/cancelado/suspenso vira 'cancelled' (só se ainda
 //      'scheduled') — se for remarcado, a FERJ mostra a nova data e
 //      a reconciliação da fase 4 acerta a linha.
+//   7. Gatilho da apuração (B5): ao fim da rodada, os jogos
+//      finalizados COM placar presentes no lote buscado são apurados
+//      automaticamente (scoreBolaoMatch — ver src/bolao/score.ts).
+//      Jogo com resultado NOVO é apurado do zero; jogo já apurado
+//      numa rodada anterior conta como already_scored (idempotente —
+//      rodar duas vezes não duplica nada). Se a rodada veio com
+//      --force e o placar foi re-registrado, a apuração roda COM
+//      --force e corrige os pontos (ajuste no histórico, sem
+//      reescrever o original). Apuração SÓ em edição 'open' ou
+//      'closed': em edição 'draft' os jogos são pulados (contados
+//      em scoring.matches_skipped) — a próxima rodada após a
+//      abertura apura, sem precisar de ação manual. Erro de
+//      apuração num jogo NÃO derruba o sync: vai para o log
+//      (bolao_sync_score_failed) e para o resumo (scoring.
+//      matches_failed); o sync continua ok. Jogos finalizados que
+//      NÃO estão no lote buscado (fora da visão do mês + backfill
+//      de 7 dias) não são apurados nesta rodada — o CLI
+//      `bolao:score --edition` cobre esses casos.
 //   6. Rodadas: a FERJ não mostra o número da rodada — só data/hora.
 //      A rodada é deduzida do calendário sorteado (janelas de cada
 //      rodada da Taça Guanabara, ver ROUND_WINDOWS) e o mata-mata
@@ -80,7 +98,8 @@ import {
   type FerjClient,
   type FerjMatch,
 } from './ferj.js';
-import type { BolaoSyncSummary } from './sync.js';
+import type { BolaoSyncSummary, BolaoSyncScoringSummary } from './sync.js';
+import { scoreBolaoMatch } from './score.js';
 
 export const BOLAO_FERJ_DEFAULT_EDITION_NAME = 'Campeonato Carioca';
 export const BOLAO_FERJ_DEFAULT_SEASON_LABEL = '2027';
@@ -290,23 +309,23 @@ interface MatchRow {
 async function resolveEdition(
   pool: pg.Pool,
   opts: { editionId?: string; editionName: string; seasonLabel: string },
-): Promise<{ id: string; name: string; season: string }> {
+): Promise<{ id: string; name: string; season: string; status: string }> {
   if (opts.editionId) {
-    const { rows } = await pool.query<{ id: string; name: string; season: string }>(
-      'SELECT id, name, season FROM bolao_editions WHERE id = $1',
+    const { rows } = await pool.query<{ id: string; name: string; season: string; status: string }>(
+      'SELECT id, name, season, status FROM bolao_editions WHERE id = $1',
       [opts.editionId],
     );
     if (!rows[0]) throw new Error(`edicao nao encontrada: ${opts.editionId}`);
     return rows[0];
   }
-  const { rows } = await pool.query<{ id: string; name: string; season: string }>(
-    'SELECT id, name, season FROM bolao_editions WHERE name = $1 AND season = $2',
+  const { rows } = await pool.query<{ id: string; name: string; season: string; status: string }>(
+    'SELECT id, name, season, status FROM bolao_editions WHERE name = $1 AND season = $2',
     [opts.editionName, opts.seasonLabel],
   );
   if (rows[0]) return rows[0];
-  const created = await pool.query<{ id: string; name: string; season: string }>(
+  const created = await pool.query<{ id: string; name: string; season: string; status: string }>(
     `INSERT INTO bolao_editions (name, season, status)
-     VALUES ($1, $2, 'draft') RETURNING id, name, season`,
+     VALUES ($1, $2, 'draft') RETURNING id, name, season, status`,
     [opts.editionName, opts.seasonLabel],
   );
   return created.rows[0];
@@ -555,6 +574,11 @@ export async function syncBolaoFerj(
 
     // Fase 4 — upsert dos jogos por ferj_key (+ reconciliação de data).
     const rounds = assignFerjRounds(fetched);
+    // Candidatos à apuração automática (fase 6, B5): jogos
+    // finalizados COM placar presentes neste lote. forceScore é
+    // true só quando ESTA rodada re-registrou o resultado com
+    // --force (correção de resultado → re-apura com --force).
+    const toScore: Array<{ matchId: string; forceScore: boolean }> = [];
     for (const match of fetched) {
       const key = buildFerjKey(match.date, match.homeTeam, match.awayTeam);
       const round = rounds.get(key);
@@ -649,7 +673,16 @@ export async function syncBolaoFerj(
         });
         continue;
       }
-      if (row.status === 'finished' && row.result_synced_at && !force) continue;
+      if (row.status === 'finished' && row.result_synced_at && !force) {
+        // Resultado já registrado numa rodada anterior: sem
+        // re-registro, mas o jogo continua candidato à apuração —
+        // cobre a edição que foi ABERTA depois do resultado (a
+        // apuração só vale em edição aberta ou fechada; em 'draft'
+        // a fase 6 pula). Sem --force: se já apurado, conta como
+        // already_scored, sem duplicar.
+        toScore.push({ matchId: row.id, forceScore: false });
+        continue;
+      }
       await pool.query(
         `UPDATE bolao_matches
             SET status = 'finished', home_score = $2, away_score = $3,
@@ -658,7 +691,63 @@ export async function syncBolaoFerj(
         [row.id, match.homeScore, match.awayScore],
       );
       summary.results_recorded += 1;
+      toScore.push({ matchId: row.id, forceScore: force });
     }
+
+    // Fase 6 — gatilho da apuração (B5): apura os jogos finalizados
+    // com placar presentes neste lote. Em edição 'draft' todos são
+    // pulados (a apuração só vale em edição aberta ou fechada) e a
+    // próxima rodada após a abertura apura, sem ação manual. Erro
+    // de apuração num jogo NÃO derruba o sync: vai para o log e
+    // para o resumo (matches_failed).
+    const scoring: BolaoSyncScoringSummary = {
+      matches_total: toScore.length,
+      matches_scored: 0,
+      matches_already_scored: 0,
+      matches_corrected: 0,
+      matches_skipped: 0,
+      matches_failed: 0,
+      points_awarded: 0,
+      points_adjusted: 0,
+      skipped_reason: null,
+    };
+    if (edition.status === 'draft') {
+      scoring.matches_skipped = toScore.length;
+      scoring.skipped_reason =
+        toScore.length > 0 ? 'edicao em preparacao (draft) — abra a edicao para apurar' : null;
+    } else {
+      for (const candidate of toScore) {
+        try {
+          const s = await scoreBolaoMatch(pool, candidate.matchId, new Date(), {
+            force: candidate.forceScore,
+          });
+          if (!s.ok) {
+            scoring.matches_skipped += 1;
+            scoring.skipped_reason = s.reason;
+            continue;
+          }
+          if (s.predictions_corrected > 0) scoring.matches_corrected += 1;
+          if (s.predictions_scored > 0) scoring.matches_scored += 1;
+          if (
+            s.predictions_scored === 0 &&
+            s.predictions_corrected === 0 &&
+            s.predictions_already_scored > 0
+          ) {
+            scoring.matches_already_scored += 1;
+          }
+          scoring.points_awarded += s.points_awarded;
+          scoring.points_adjusted += s.points_adjusted;
+        } catch (err) {
+          scoring.matches_failed += 1;
+          log({
+            msg: 'bolao_sync_score_failed',
+            match_id: candidate.matchId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+    summary.scoring = scoring;
 
     return finish();
   } catch (err) {

@@ -54,6 +54,7 @@ import {
 import { syncBolaoFerj } from './bolao/sync-ferj.js';
 import { getFerjUsage } from './bolao/ferj.js';
 import { getApiFootballUsage } from './bolao/api-football.js';
+import { openBolaoEdition, closeBolaoEdition } from './bolao/editions.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 
 export const DISCLAIMER =
@@ -1618,23 +1619,35 @@ app.get('/bolao/me/history', handleBolaoHistory);
 app.get('/api/bolao/me/history', handleBolaoHistory);
 
 // Ranking público por edição: agrega bolao_scoring via
-// predictions → usuário e matches → edição. Só entram usuários com
-// ao menos um palpite apurado (sem scoring, sem linha). Desempate
-// (D3, sem o critério de artilheiro — retirado por decisão de Marlon,
+// predictions → usuário e matches → edição. Entram TODOS os
+// usuários com ao menos um palpite na edição (B5, achado nº 3):
+// quem só tem palpite tardio (fora da apuração) aparece com 0
+// pontos, em vez de sumir do ranking. Desempate (D3, sem o
+// critério de artilheiro — retirado por decisão de Marlon,
 // 2026-12-09 ~21:41 -03): total DESC, exatos DESC, vencedores DESC.
 // O NOME NÃO DESEMPATA: usuários totalmente empatados (mesmo total,
 // mesmos exatos, mesmos acertos de vencedor) têm a MESMA posição
 // (ex aequo), calculada por RANK() sobre os três critérios —
 // nenhuma ordem fabricada. O empate persistente é decidido por
 // SORTEIO PÚBLICO conforme o regulamento (decisão de Marlon,
-// 2026-12-09 ~22:00 -03); o procedimento do sorteio fica para a
-// B5/lançamento — não há endpoint nem registro de sorteio nesta
-// etapa (ver docs/DECISOES.md). A ordem de exibição entre empatados
-// é só um estabilizador determinístico (user_id ASC) e não decide
-// posição. O nome de exibição é o nome do cadastro; quem ainda não
-// completou o perfil aparece como "Torcedor vascaíno". NUNCA e-mail
-// ou telefone na resposta. Cache de 60 s, como as demais listas
-// públicas (o ranking só muda quando a B4 apura).
+// 2026-12-09 ~22:00 -03); o procedimento do sorteio fica para o
+// lançamento — ver docs/REGULAMENTO.md e docs/DECISOES.md (B5).
+// A ordem de exibição entre empatados é só um estabilizador
+// determinístico (user_id ASC) e não decide posição. O nome de
+// exibição é o nome do cadastro; quem ainda não completou o perfil
+// aparece como "Torcedor vascaíno". NUNCA e-mail ou telefone na
+// resposta. Cache de 60 s, como as demais listas públicas (o
+// ranking só muda quando a B4 apura).
+//
+// Achado nº 2 (B5): pontos de jogo que DEIXOU de ser 'finished'
+// NÃO entram no ranking — o filtro de status vive no LEFT JOIN
+// do scoring (não no WHERE), para o usuário continuar aparecendo
+// com 0 em vez de sumir. Só é alcançável por manipulação direta
+// no banco (o sync nunca reverte 'finished'); o filtro é
+// reversível — se o jogo voltar a 'finished', os pontos voltam
+// sozinhos, sem re-apurar. O histórico (GET /bolao/me/history)
+// NÃO filtra: é trilha de auditoria dos lançamentos (inclui os
+// ajustes de correção).
 async function handleBolaoRanking(request: FastifyRequest, reply: FastifyReply) {
   const query = request.query as Record<string, string | undefined>;
   const editionId = query.edition_id;
@@ -1660,6 +1673,12 @@ async function handleBolaoRanking(request: FastifyRequest, reply: FastifyReply) 
     // RANK() sobre os três critérios de desempate: empate total
     // repete a posição (ex aequo). O ORDER BY final só estabiliza a
     // exibição (user_id ASC) — não decide posição nem desempata.
+    // A base é bolao_predictions (todos os participantes da edição)
+    // com LEFT JOIN em bolao_scoring: quem não tem linha de
+    // apuração (só palpite tardio) aparece com 0 (achado nº 3, B5).
+    // O filtro de jogo 'finished' com placar vive NO JOIN do
+    // scoring (achado nº 2, B5): ponto de jogo que deixou de ser
+    // finalizado não soma — e o usuário continua aparecendo com 0.
     `SELECT user_id, display_name, points_total, points_score,
             points_winner, scored_predictions,
             RANK() OVER (ORDER BY points_total DESC, points_score DESC,
@@ -1671,10 +1690,13 @@ async function handleBolaoRanking(request: FastifyRequest, reply: FastifyReply) 
                 COALESCE(SUM(s.points_score), 0)::int AS points_score,
                 COALESCE(SUM(s.points_winner), 0)::int AS points_winner,
                 COUNT(s.id)::int AS scored_predictions
-           FROM bolao_scoring s
-           JOIN bolao_predictions p ON p.id = s.prediction_id
+           FROM bolao_predictions p
            JOIN bolao_matches m ON m.id = p.match_id
            JOIN users u ON u.id = p.user_id
+           LEFT JOIN bolao_scoring s ON s.prediction_id = p.id
+            AND m.status = 'finished'
+            AND m.home_score IS NOT NULL
+            AND m.away_score IS NOT NULL
           WHERE m.edition_id = $1
           GROUP BY u.id, u.name
        ) AS agg
@@ -1876,6 +1898,75 @@ app.get('/bolao/admin/sync/status', handleBolaoSyncStatus);
 app.get('/api/bolao/admin/sync/status', handleBolaoSyncStatus);
 
 // ---------------------------------------------------------------------------
+// Bolão — etapa B5: abertura e fechamento de edições (operação).
+//
+//   POST /bolao/admin/editions/:id/open  (token) draft → open.
+//   POST /bolao/admin/editions/:id/close (token) open → closed.
+//
+// Autenticação: o MESMO INGEST_TOKEN do POST /ingest (503 sem ele
+// configurado; 401 sem token ou com token errado). São ações de
+// operador — nunca públicas: abrir/fechar muda o que vale ponto e
+// o que aceita palpite. Códigos: 400 id malformado, 404 edição
+// inexistente, 409 transição inválida (já no estado pedido, fechar
+// 'draft', reabrir 'closed', ou outra edição já 'open'). Ver
+// src/bolao/editions.ts e docs/DECISOES.md (B5).
+// ---------------------------------------------------------------------------
+
+async function handleBolaoEditionOpen(request: FastifyRequest, reply: FastifyReply) {
+  if (!requireBolaoSyncToken(request, reply)) return;
+  const { id } = request.params as { id?: string };
+  if (!id || !UUID_RE.test(id)) {
+    return reply.code(400).send({ error: 'edition_id obrigatorio (UUID valido)' });
+  }
+  const result = await openBolaoEdition(pool, id);
+  if (!result.ok) {
+    if (result.error === 'edicao nao encontrada') {
+      return reply.code(404).send({ error: result.error });
+    }
+    return reply.code(409).send({ error: result.error });
+  }
+  return {
+    edition: {
+      id: result.edition_id,
+      name: result.name,
+      season: result.season,
+      status: result.status,
+      previous_status: result.previous_status,
+    },
+  };
+}
+
+app.post('/bolao/admin/editions/:id/open', handleBolaoEditionOpen);
+app.post('/api/bolao/admin/editions/:id/open', handleBolaoEditionOpen);
+
+async function handleBolaoEditionClose(request: FastifyRequest, reply: FastifyReply) {
+  if (!requireBolaoSyncToken(request, reply)) return;
+  const { id } = request.params as { id?: string };
+  if (!id || !UUID_RE.test(id)) {
+    return reply.code(400).send({ error: 'edition_id obrigatorio (UUID valido)' });
+  }
+  const result = await closeBolaoEdition(pool, id);
+  if (!result.ok) {
+    if (result.error === 'edicao nao encontrada') {
+      return reply.code(404).send({ error: result.error });
+    }
+    return reply.code(409).send({ error: result.error });
+  }
+  return {
+    edition: {
+      id: result.edition_id,
+      name: result.name,
+      season: result.season,
+      status: result.status,
+      previous_status: result.previous_status,
+    },
+  };
+}
+
+app.post('/bolao/admin/editions/:id/close', handleBolaoEditionClose);
+app.post('/api/bolao/admin/editions/:id/close', handleBolaoEditionClose);
+
+// ---------------------------------------------------------------------------
 // Bolão — etapa B3 (back): palpites (SEM migration nova — o schema
 // da B0 já cobre: bolao_predictions com unique(user_id, match_id),
 // home_score/away_score, locked_at e updated_at; kickoff_at
@@ -1897,9 +1988,12 @@ app.get('/api/bolao/admin/sync/status', handleBolaoSyncStatus);
 //
 // Trava no apito inicial (D3): depois do kickoff não se cria nem
 // se altera palpite — 409. Travado também quando o jogo está
-// finalizado/cancelado ou já tem resultado registrado. A trava é
-// verificada na hora da escrita (não há flag): locked_at continua
-// NULL — a B4 o preencherá ao apurar (ver docs/DECISOES.md).
+// finalizado/cancelado ou já tem resultado registrado, e quando a
+// edição está 'closed' (B5). A trava é verificada na hora da
+// escrita, DENTRO de uma transação curta com FOR UPDATE na linha
+// do jogo (B5, achado nº 4 — antes a leitura era fora da transação
+// e a trava podia ser furada pela apuração simultânea): locked_at
+// continua NULL — a B4 o preencherá ao apurar (ver docs/DECISOES.md).
 //
 // DECISÃO (kickoff_at NULL): os 6 jogos da semente têm kickoff_at
 // NULL (a FERJ só publica a hora na tabela detalhada de janeiro de
@@ -2056,26 +2150,56 @@ async function handleBolaoCreatePrediction(request: FastifyRequest, reply: Fasti
   }
   const homeScore = body.home_score;
   const awayScore = body.away_score;
+  // Transação curta (B5, achado nº 4 — corrida B3↔B4): a leitura
+  // do jogo, a trava no apito, o pré-requisito de perfil e o
+  // upsert acontecem NA MESMA transação, com a linha do jogo
+  // travada por FOR UPDATE. Antes, a leitura era fora da transação
+  // e a trava podia ser furada: o jogo virava 'finished' (sync) ou
+  // era apurado entre a leitura e o upsert, e o palpite entrava
+  // com o placar antigo — ou era apurado com o valor antigo. A
+  // apuração (src/bolao/score.ts) lê o jogo com o MESMO FOR UPDATE
+  // dentro da transação dela: os dois caminhos se serializam por
+  // jogo. A transação é curta (milissegundos) — não é a transação
+  // longa descartada no comentário da trava de ingestão.
+  const client = await pool.connect();
   try {
-    const { rows: matchRows } = await pool.query<BolaoPredictionMatchRow>(
+    await client.query('BEGIN');
+    const { rows: matchRows } = await client.query<BolaoPredictionMatchRow>(
       `SELECT id, edition_id, round, home_team, away_team, kickoff_at, kickoff_date,
               venue, status, home_score, away_score
-         FROM bolao_matches WHERE id = $1`,
+         FROM bolao_matches WHERE id = $1 FOR UPDATE`,
       [matchId],
     );
     const match = matchRows[0];
-    if (!match) return reply.code(404).send({ error: 'jogo nao encontrado' });
+    if (!match) {
+      await client.query('ROLLBACK');
+      return reply.code(404).send({ error: 'jogo nao encontrado' });
+    }
     const lockReason = bolaoPredictionLockReason(match, new Date());
     if (lockReason) {
+      await client.query('ROLLBACK');
       return reply.code(409).send({ error: `palpite travado: ${lockReason}` });
+    }
+    // Edição 'closed' não aceita palpite novo (B5): o campeonato
+    // encerrou e o pódio está definido. Edição 'draft' ACEITA —
+    // os palpites são colhidos antes da abertura (ver
+    // src/bolao/editions.ts).
+    const { rows: editionRows } = await client.query<{ status: string }>(
+      'SELECT status FROM bolao_editions WHERE id = $1',
+      [match.edition_id],
+    );
+    if (editionRows[0]?.status === 'closed') {
+      await client.query('ROLLBACK');
+      return reply.code(409).send({ error: 'palpite travado: edicao encerrada' });
     }
     // Pré-requisito D1/D6: perfil completo. Sem linha em users, 409
     // pedindo o cadastro — nunca criar usuário implícito aqui.
-    const { rows: profileRows } = await pool.query<{ id: string }>(
+    const { rows: profileRows } = await client.query<{ id: string }>(
       'SELECT id FROM users WHERE id = $1',
       [user.id],
     );
     if (profileRows.length === 0) {
+      await client.query('ROLLBACK');
       return reply.code(409).send({
         error: 'complete o cadastro (nome, telefone e 18+) antes de palpitar',
       });
@@ -2084,7 +2208,7 @@ async function handleBolaoCreatePrediction(request: FastifyRequest, reply: Fasti
     // match_id) da B0). (xmax = 0) distingue criado de alterado:
     // INSERT deixa xmax = 0; o DO UPDATE marca xmax com o xid da
     // transação corrente. A resposta diz qual dos dois aconteceu.
-    const { rows } = await pool.query<BolaoPredictionRow & { created: boolean }>(
+    const { rows } = await client.query<BolaoPredictionRow & { created: boolean }>(
       `INSERT INTO bolao_predictions (user_id, match_id, home_score, away_score)
          VALUES ($1, $2, $3, $4)
        ON CONFLICT (user_id, match_id) DO UPDATE SET
@@ -2095,9 +2219,11 @@ async function handleBolaoCreatePrediction(request: FastifyRequest, reply: Fasti
                  created_at, updated_at, (xmax = 0) AS created`,
       [user.id, match.id, homeScore, awayScore],
     );
+    await client.query('COMMIT');
     const row = rows[0];
     return { prediction: toPublicPrediction(row, match), created: row.created };
   } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
     const pgCode = (err as { code?: unknown } | null | undefined)?.code;
     // Corrida: o perfil foi apagado entre a checagem e o INSERT —
     // o FK user_id (23503) vira o mesmo 409 do pré-cheque.
@@ -2108,6 +2234,8 @@ async function handleBolaoCreatePrediction(request: FastifyRequest, reply: Fasti
     }
     request.log.error({ err, msg: 'bolao_prediction_error' });
     return reply.code(500).send({ error: 'falha ao salvar palpite' });
+  } finally {
+    client.release();
   }
 }
 
