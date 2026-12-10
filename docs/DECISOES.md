@@ -1086,7 +1086,122 @@ preserva o e-mail, corrida 409 via unique violation simulada,
 migration 012 reaplicada 2x com a checagem por tabela e o CHECK de
 120 caracteres, e token revogado rejeitado imediatamente sem cache).
 
-Pendências: B2 (carga de jogos/resultados via API-Football), B3
-(telas + palpites) e B4 (apuração escrevendo scoring + history na
-mesma transação); no dashboard Supabase, Site URL + Redirect URLs
-e as env vars no Render (acima).
+Pendências: B2 (carga de jogos/resultados via API-Football — ver seção
+abaixo, implementada), B3 (telas + palpites) e B4 (apuração escrevendo
+scoring + history na mesma transação); no dashboard Supabase, Site URL
++ Redirect URLs e as env vars no Render (acima).
+
+## Bolão — etapa B2: jogos e resultados via API-Football (migration 013)
+
+**D2 — fonte de resultados é a API-Football, plano gratuito**
+(100 requisições/dia, 10/min, sem cartão; base
+`https://v3.football.api-sports.io/`, header `x-apisports-key`).
+Conta gratuita criada por Marlon em 2026-12-09 ~20:44 -03; a chave
+fica no painel da API-Football e vai como env `API_FOOTBALL_KEY` no
+Render. **A chave NUNCA passa pelo chat, nunca é pedida no chat e
+nunca aparece em logs, PRs ou arquivos** — só por variável de
+ambiente no provedor de hospedagem (ou no `.env` local de quem roda
+a sincronização). O nome da variável é FIXO: `API_FOOTBALL_KEY`
+(documentado em `.env.example`, `render.yaml` e na PR).
+
+**Confirmação de cobertura (Carioca + autores de gol) — PENDENTE de
+chave ligada.** Sem cobertura confiável de autores de gol não há
+apuração do bônus de 5 pontos (D3), por isso a confirmação é
+obrigatória antes da 1ª sincronização real — mas NÃO bloqueia a
+entrega da B2 (código + testes com mocks/fixtures). Procedimento
+exato (5 requisições do teto de 100/dia):
+`npm run bolao:check-coverage` (script `src/bolao/check-coverage.ts`,
+com `API_FOOTBALL_KEY` no ambiente), que verifica: (1) a liga existe
+(`GET /leagues?search=Carioca&season=2027` — id e cobertura de
+events/lineups da temporada 2027); (2) há jogos em 2027
+(`GET /fixtures?league=<id>&season=2027`); (3) a estreia Vasco x
+Madureira em 13/01/2027 está na lista; (4) eventos com autor
+(`GET /fixtures/events` de um jogo FT de 2026); (5) lineups com
+jogadores (`GET /fixtures/lineups` do mesmo jogo). Saída JSON com
+veredito `coverage_ok` (true só com todos os checks). Sem a chave o
+script sai com código 2 e `pending: 'API_FOOTBALL_KEY ausente...'`.
+O resultado da confirmação deve ser registrado aqui e na PR quando
+for feita. **O que já se sabe sem a chave (pesquisa pública, não
+prova):** a API-Football lista livescores, events, lineups e
+statistics entre as features e o plano gratuito inclui todos os
+endpoints e competições, com restrição de temporadas no plano
+gratuito — por isso a confirmação ao vivo é indispensável (um
+endpoint existir não garante dado populado para esta liga/temporada).
+O id da liga é configurável (`BOLAO_API_FOOTBALL_LEAGUE_ID`, padrão
+74); a sincronização verifica, a cada rodada, que o `league.name`
+devolvido contém "Carioca" e RECUSA escrever se não contiver
+(defesa contra league id errado), e o check-coverage sinaliza quando
+o id encontrado difere do configurado.
+
+**O plano gratuito cabe para apuração programada diária, NÃO para
+placar ao vivo (sem polling).** Orçamento da rodada diária:
+1 requisição para a lista de jogos (`/fixtures?league&season`) + 1
+por jogo encerrado sem resultado sincronizado (`/fixtures/events`) +
+1 por jogo próximo (≤7 dias) sem jogadores (`/fixtures/lineups`).
+Dia típico de rodada (6 jogos): ~13 requisições. Dia sem jogos: 1.
+O cliente (`src/bolao/api-football.ts`) impõe os dois tetos: throttle
+de 6 s entre requisições (10/min) e guarda de teto diário (contador
+em memória por data UTC + headers `x-ratelimit-requests-remaining`
+da API como contagem autoritativa; ao esgotar, lança
+`ApiFootballBudgetExhausted` ANTES de chamar a API). Limitação
+conhecida: o contador é por processo — um restart (ex.: o Render
+Free dorme e acorda) zera a contagem local; o risco é aceitável
+porque a rodada usa ~13 requisições e a API responde 403/429 quando
+o teto REAL é atingido (a rodada registra e para com flag).
+
+Migration 013 (`db/migrations/013_bolao_api_football.sql`,
+idempotente — NÃO cria tabela nova, só campos): (a)
+`bolao_editions.api_league_id` / `api_season` (mapeamento
+edição ↔ liga da API); (b) `bolao_matches.api_fixture_id` (UNIQUE por `(edition_id,
+api_fixture_id)` — chave de idempotência da sincronização dentro da
+edição, para a rodada de uma edição nunca tocar nos jogos de outra)
+e `result_synced_at`
+(quando o resultado oficial foi registrado); (c)
+`bolao_match_players.goals_scored` (gols do jogador NAQUELE jogo,
+0 por padrão, CHECK >= 0 — é o que a B4 usa para o bônus de
+goleador). Regras de contagem de gols: gol normal conta, pênalti
+convertido conta, **gol contra NÃO conta** (detail 'Own Goal'),
+pênalti perdido não é gol; evento de time desconhecido é ignorado
+com log. Rodada: "Taça Guanabara - N" → N; mata-mata sem número
+("Semi-finals", "Final") → max+1, +2... na ordem do apito.
+
+Sincronização (`src/bolao/sync.ts`, idempotente): resolve a edição
+(cria como 'draft' se não existir) → busca jogos → verifica a liga
+→ upsert por `api_fixture_id` → resultados dos encerrados sem
+resultado (placar + `result_source='api-football'` +
+`result_synced_at`, com autores dos gols) → jogadores dos jogos
+próximos sem jogadores (titulares + reservas). Re-rodar não
+re-busca eventos/lineups nem duplica nada; `force` re-busca
+eventos zerando os gols antes (sem dobrar). Ao esgotar o teto, a
+rodada PARA com `budget_exhausted=true` e resumo parcial.
+
+Endpoints (`src/server.ts`, com alias `/api/`, autenticados com o
+MESMO `INGEST_TOKEN` do POST /ingest — 503 sem ele configurado, 401
+sem token ou com token errado; nunca expor sincronização sem
+autenticação): `POST /bolao/admin/sync` (202 + rodada em segundo
+plano, como o POST /ingest; corpo opcional `{ edition_id, force }`;
+409 se já houver rodada em curso) e
+`GET /bolao/admin/sync/status` (último resumo + estado derivado do
+banco + uso da API no dia). CLI: `npm run bolao:sync [-- --force]`
+imprime o resumo JSON. Agendamento: 1x/dia de manhã (ex.: 09:00 BRT)
+por agendador externo — o arquivo `.github/workflows/bolao-sync.yml`
+está preparado no branch e precisa ser publicado MANUALMENTE pelo
+Marlon na interface web do GitHub (a API retorna 403 para workflows
+— o GitHub App não tem permissão Workflows); sem ele, a
+sincronização não roda sozinha (ver docs/DEPLOY.md).
+
+Testes em `test/bolao-b2.test.ts` (15 testes: cliente — header,
+erros, teto diário, header de rate-limit; parsing — rodadas e gols;
+check-coverage com fake — ok e sem liga; migration 013 2x; sync com
+fake — preenchimento completo, idempotência, force, liga errada
+recusada, teto esgotado; HTTP — 503/401/202/409/status e erro
+explícito sem chave). Fixtures sintéticas em
+`test/fixtures/api-football-*.json` (nunca usar como prova de
+cobertura real — a prova é o check-coverage ao vivo).
+
+Pendências: B3 (telas + palpites) e B4 (apuração escrevendo scoring
++ history na mesma transação); confirmação de cobertura ao vivo
+(rodar `npm run bolao:check-coverage` com a chave ligada e registrar
+o resultado aqui e na PR); publicação manual do workflow
+`.github/workflows/bolao-sync.yml` pelo Marlon; env
+`API_FOOTBALL_KEY` no Render.

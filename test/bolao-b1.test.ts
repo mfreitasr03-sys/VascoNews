@@ -73,20 +73,34 @@ const dbAvailable = await probe();
 
 async function applyMigrations(pool: pg.Pool): Promise<void> {
   // Mesmo padrão de bolao-b0.test.ts: aplica 001–012 (idempotentes),
-  // com retry só na corrida conhecida de DDL entre arquivos de teste.
+  // com retry nas corridas conhecidas de DDL entre arquivos de teste.
   const dir = path.resolve(process.cwd(), 'db', 'migrations');
   for (const file of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) {
     const sql = readFileSync(path.join(dir, file), 'utf8');
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        await pool.query(sql);
-        break;
-      } catch (err) {
-        const msg = String(err);
-        const isRace = msg.includes('pg_type_typname_nsp_index') && attempt < 2;
-        if (!isRace) throw err;
-        await new Promise((resolve) => setTimeout(resolve, 200 * (attempt + 1)));
-      }
+    await applySqlWithRetry(pool, sql);
+  }
+}
+
+// Aplica um arquivo SQL com retry nas corridas CONHECIDAS de DDL
+// entre arquivos de teste (que aplicam as migrations em paralelo):
+//   - 'pg_type_typname_nsp_index' (retry original deste arquivo);
+//   - deadlock (40P01): duas sessões aplicando DDL nas mesmas
+//     tabelas travam por ordem de locks — o Postgres aborta uma e
+//     o retry reaplica (idempotente). Visto na suite completa
+//     (B2: deadlock na 013; B1 (a): deadlock na 012).
+async function applySqlWithRetry(pool: pg.Pool, sql: string): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await pool.query(sql);
+      return;
+    } catch (err) {
+      const msg = String(err);
+      const code = (err as { code?: unknown } | null | undefined)?.code;
+      const isRace =
+        (msg.includes('pg_type_typname_nsp_index') || code === '40P01' || msg.includes('deadlock detected')) &&
+        attempt < 2;
+      if (!isRace) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 200 * (attempt + 1)));
     }
   }
 }
@@ -245,8 +259,8 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
       path.resolve(process.cwd(), 'db', 'migrations', '012_bolao_cadastro.sql'),
       'utf8',
     );
-    await pool.query(sql);
-    await pool.query(sql);
+    await applySqlWithRetry(pool, sql);
+    await applySqlWithRetry(pool, sql);
     const tables = await pool.query<{ n: string }>(
       `SELECT COUNT(*) AS n FROM information_schema.tables
         WHERE table_schema = 'public' AND table_name = 'bolao_points_history'`,
@@ -655,8 +669,8 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
       path.resolve(process.cwd(), 'db', 'migrations', '012_bolao_cadastro.sql'),
       'utf8',
     );
-    await pool.query(sql);
-    await pool.query(sql);
+    await applySqlWithRetry(pool, sql);
+    await applySqlWithRetry(pool, sql);
     // Os CHECKs existem e estão ligados à tabela users (conrelid),
     // não a outra tabela qualquer com constraint homônima.
     const checks = await pool.query<{ conname: string; relname: string }>(

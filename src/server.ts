@@ -47,6 +47,16 @@ import {
   verifySupabaseToken,
   type SupabaseUser,
 } from './bolao/auth.js';
+import {
+  syncBolaoEdition,
+  getBolaoSyncStatus,
+  resolveBolaoSyncConfig,
+  type BolaoSyncSummary,
+} from './bolao/sync.js';
+import {
+  ApiFootballNotConfigured,
+  getApiFootballUsage,
+} from './bolao/api-football.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 
 export const DISCLAIMER =
@@ -1677,6 +1687,186 @@ async function handleBolaoRanking(request: FastifyRequest, reply: FastifyReply) 
 
 app.get('/bolao/ranking', handleBolaoRanking);
 app.get('/api/bolao/ranking', handleBolaoRanking);
+
+// ---------------------------------------------------------------------------
+// Bolão — etapa B2: jogos e resultados via API-Football (migration 013).
+//
+// Sincronização programada DIÁRIA (não ao vivo, sem polling — o plano
+// gratuito tem 100 requisições/dia; a rodada usa ~13 num dia de
+// rodada, 1 num dia sem jogos; ver src/bolao/sync.ts).
+//
+//   POST /bolao/admin/sync        (token) dispara a rodada (202 +
+//                                 roda em segundo plano, como o POST
+//                                 /ingest); acompanhe em .../status.
+//   GET  /bolao/admin/sync/status (token) último resumo da rodada +
+//                                 estado derivado do banco (contagens
+//                                 por status, último resultado
+//                                 sincronizado) + uso da API no dia.
+//
+// Autenticação: o MESMO INGEST_TOKEN do POST /ingest (503 sem ele
+// configurado; 401 sem token ou com token errado — aceito em
+// `Authorization: Bearer <token>` ou `X-Ingest-Token`). NUNCA expor
+// sincronização sem autenticação: ela escreve no banco e consome o
+// teto diário da API-Football. Sem API_FOOTBALL_KEY configurada, a
+// rodada termina com erro explícito (last_run.error) sem escrever
+// nada — a chave vai SÓ por env no provedor de hospedagem.
+//
+// Trava contra execução dupla: reserva em memória NESTE processo
+// (409 se já houver rodada em curso). Entre processos/instâncias a
+// rodada é segura porque todos os writes são upserts por
+// (edition_id, api_fixture_id) / (match_id, player_name) — duas
+// rodadas simultâneas convergem para o mesmo estado.
+//
+// Em produção (Render Free, sem worker): um agendador externo chama
+// POST /bolao/admin/sync 1x/dia (de manhã, após a rodada anterior —
+// ex.: 09:00 BRT), no mesmo padrão do POST /ingest — ver
+// docs/DEPLOY.md. O arquivo .github/workflows/bolao-sync.yml está
+// preparado no branch e precisa ser publicado MANUALMENTE pelo
+// Marlon na interface web do GitHub (a API retorna 403 para
+// workflows — o GitHub App não tem permissão Workflows).
+// ---------------------------------------------------------------------------
+
+// Rodada em curso NESTE processo (atalho rápido; a segurança entre
+// processos vem dos upserts idempotentes — ver src/bolao/sync.ts).
+// lastBolaoSync guarda o resumo da última rodada terminada, para
+// GET /bolao/admin/sync/status.
+let currentBolaoSync: { runId: string; startedAt: string } | null = null;
+let lastBolaoSync: BolaoSyncSummary | null = null;
+
+function requireBolaoSyncToken(
+  request: FastifyRequest,
+  reply: FastifyReply,
+): boolean {
+  const configured = process.env.INGEST_TOKEN;
+  if (!configured) {
+    void reply.code(503).send({ error: 'sincronizacao nao configurada (INGEST_TOKEN ausente)' });
+    return false;
+  }
+  const provided = extractIngestToken(request);
+  if (!provided || !tokensEqual(provided, configured)) {
+    void reply.code(401).send({ error: 'token de sincronizacao invalido' });
+    return false;
+  }
+  return true;
+}
+
+async function runBolaoSyncInBackground(
+  runId: string,
+  startedAt: string,
+  editionId: string | undefined,
+  force: boolean,
+): Promise<void> {
+  try {
+    lastBolaoSync = await syncBolaoEdition(pool, { editionId, force });
+  } catch (err) {
+    // Sem API_FOOTBALL_KEY a sincronização nem começa: registra o
+    // erro no status em vez de deixar last_run nulo (o operador vê
+    // o que falta sem precisar ler log).
+    if (err instanceof ApiFootballNotConfigured) {
+      const cfg = resolveBolaoSyncConfig({ editionId, force });
+      lastBolaoSync = {
+        ok: false,
+        edition_id: editionId ?? '',
+        edition_name: cfg.editionName,
+        season: cfg.seasonLabel,
+        league_id: cfg.leagueId,
+        league_name: null,
+        fixtures_fetched: 0,
+        matches_upserted: 0,
+        results_recorded: 0,
+        scorers_recorded: 0,
+        players_added: 0,
+        requests_used: 0,
+        requests_remaining: 0,
+        budget_exhausted: false,
+        started_at: startedAt,
+        finished_at: new Date().toISOString(),
+        error: err.message,
+      };
+      app.log.error({ err, msg: 'bolao_sync_not_configured', run_id: runId });
+    } else {
+      const message = err instanceof Error ? err.message : String(err);
+      app.log.error({ err, msg: 'bolao_sync_error', run_id: runId });
+      lastBolaoSync = {
+        ok: false,
+        edition_id: editionId ?? '',
+        edition_name: '',
+        season: '',
+        league_id: 0,
+        league_name: null,
+        fixtures_fetched: 0,
+        matches_upserted: 0,
+        results_recorded: 0,
+        scorers_recorded: 0,
+        players_added: 0,
+        requests_used: 0,
+        requests_remaining: 0,
+        budget_exhausted: false,
+        started_at: startedAt,
+        finished_at: new Date().toISOString(),
+        error: message,
+      };
+    }
+  } finally {
+    if (currentBolaoSync?.runId === runId) currentBolaoSync = null;
+  }
+}
+
+async function handleBolaoSync(request: FastifyRequest, reply: FastifyReply) {
+  if (!requireBolaoSyncToken(request, reply)) return;
+  if (currentBolaoSync) {
+    return reply.code(409).send({
+      error: 'sincronizacao do bolao em andamento',
+      run_id: currentBolaoSync.runId,
+      started_at: currentBolaoSync.startedAt,
+    });
+  }
+  const body = (request.body ?? {}) as Record<string, unknown>;
+  const editionId =
+    typeof body.edition_id === 'string' && body.edition_id ? body.edition_id : undefined;
+  if (editionId && !UUID_RE.test(editionId)) {
+    return reply.code(400).send({ error: 'edition_id deve ser um UUID valido' });
+  }
+  const force = body.force === true;
+  // Reserva SÍNCRONA antes de qualquer await (mesmo padrão do POST
+  // /ingest): duas chamadas simultâneas não passam juntas pela
+  // checagem de currentBolaoSync acima.
+  const runId = randomUUID();
+  const startedAt = new Date().toISOString();
+  currentBolaoSync = { runId, startedAt };
+  void runBolaoSyncInBackground(runId, startedAt, editionId, force);
+  return reply.code(202).send({
+    ok: true,
+    status: 'accepted',
+    run_id: runId,
+    started_at: startedAt,
+    message: 'sincronizacao do bolao aceita; acompanhe em GET /bolao/admin/sync/status',
+  });
+}
+
+app.post('/bolao/admin/sync', handleBolaoSync);
+app.post('/api/bolao/admin/sync', handleBolaoSync);
+
+async function handleBolaoSyncStatus(request: FastifyRequest, reply: FastifyReply) {
+  if (!requireBolaoSyncToken(request, reply)) return;
+  const query = request.query as Record<string, string | undefined>;
+  const editionId = query.edition_id;
+  if (editionId && !UUID_RE.test(editionId)) {
+    return reply.code(400).send({ error: 'edition_id deve ser um UUID valido' });
+  }
+  const syncStatus = await getBolaoSyncStatus(pool, { editionId });
+  return {
+    running: currentBolaoSync
+      ? { run_id: currentBolaoSync.runId, started_at: currentBolaoSync.startedAt }
+      : null,
+    last_run: lastBolaoSync,
+    sync_status: syncStatus,
+    api_usage_today: getApiFootballUsage(),
+  };
+}
+
+app.get('/bolao/admin/sync/status', handleBolaoSyncStatus);
+app.get('/api/bolao/admin/sync/status', handleBolaoSyncStatus);
 
 /**
  * Sobe o servidor (PR E): escuta a porta PRIMEIRO e só depois dispara
