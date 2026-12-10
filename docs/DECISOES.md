@@ -2015,3 +2015,80 @@ limpas; registrado honestamente no corpo da PR.
 (Supabase URL Configuration; Render `SUPABASE_URL` /
 `SUPABASE_ANON_KEY`); follow-ups baixos da B1; remoção futura
 do campo legado `points_scorer` de `GET /bolao/me/history`.
+
+## Follow-up pós-#26: duplicado na ingestão + artigos sem texto e clusters (2026-12-10)
+
+**1. Artigo duplicado na ingestão — causa-raiz e correção.**
+O mesmo post do Vasco Notícias foi ingerido duas vezes como dois
+registros distintos: `39e6ac32` como
+`/noticias/vasco-avanca-por-kaio-cesar-e-discute-emprestimo-com-o-al-hilal/`
+e `4c64513f` como
+`/exclusivas/vasco-avanca-por-kaio-cesar-e-discute-emprestimo-com-o-al-hilal/`,
+mesmo título, mesma fonte e mesmo `published_at`
+(2026-12-09T12:26:19Z). O mesmo par se repetiu em "Torcida do Vasco
+escolhe favorito para assumir a camisa 10 em 2027" (`3a3ac485`
+`/noticias/`, `0b03a733` `/exclusivas/`, 2026-12-09T11:19:08Z).
+Causa-raiz, verificada no feed da fonte e na API de produção: o
+permalink do Vasco Notícias é `/%categoria%/%slug%/` e a categoria
+primária do post muda — o feed lista o mesmo post com a URL nova
+quando a categoria muda (o feed atual mistura links `/noticias/` e
+`/exclusivas/` entre posts diferentes, e o post Kaio César hoje está
+só como `/noticias/`). A URL canônica (`canonicalUrl`, dedup.ts) não
+colapsa o segmento de categoria (e nem deve: em geral, o caminho faz
+parte da URL), então o `url_hash` difere e o `ON CONFLICT (url_hash)`
+não dispara. Não foi corrida: corrida com a mesma URL seria barrada
+pela `UNIQUE(url)`; as URLs eram diferentes. O caminho real também
+não tinha nenhuma guarda por título (só o dry-run checava
+`isDuplicateTitle`).
+Correção (`src/ingest/run.ts`, `storeArticle`): guarda exata antes
+do INSERT — mesma fonte + mesmo `title_norm` + mesmo `published_at`
+=> `dup_title`, sem inserir. O contador `duplicatesTitle` passa a
+ser incrementado no caminho real (`ingestSource`), não só no
+dry-run. Decisões: a similaridade de título (0,85) continua só no
+dry-run, de propósito — dois artigos distintos com títulos quase
+idênticos não podem ser descartados no caminho real; `published_at`
+NULL pula a guarda (fica só o `url_hash`); corrida residual entre
+duas rodadas paralelas não tem árbitro (sem índice UNIQUE para a
+tríplice) — em produção as rodadas são serializadas pelo lease de
+ingestão e, dentro de uma rodada, os itens do mesmo feed são
+processados em sequência. Testes em
+`test/ingest-dedup-variante-url.test.ts` (6 testes (a)–(f)): o caso
+real, tempo diferente insere, fonte diferente insere, NULL pula a
+guarda, título com acento/caixa diferente cai na guarda, e o
+`ingestSource` conta `duplicatesTitle 1`.
+Pendente (decisão do Marlon, sem tocar em produção aqui): os
+duplicados já gravados (`39e6ac32`/`4c64513f` e `3a3ac485`/`0b03a733`)
+continuam no banco e aparecem como duas entradas do mesmo cluster
+até que alguém os remova — a remoção é dado de produção e não foi
+feita nesta PR.
+
+**2. Artigos sem texto chegam a virar clusters no Feed? — investigação.**
+Resposta: sim, normalmente — `full_text` não tem nenhum papel na
+clusterização nem na visibilidade do feed. Evidência de código:
+`sameFact` (`src/intelligence/cluster.ts`) usa só título,
+`publishedAt` e nomes próprios; `listFeed` (`src/server.ts`)
+filtra só por `max_relevance >= feed_cutoff` (50) e `NOT
+needs_review` (+ não-retirado) — não há nenhuma condição sobre
+`full_text` em nenhuma query do feed; `storeArticle` cria cluster
+(singleton ou vínculo) para todo artigo inserido, sem condição de
+texto. A causalidade é inversa: a coleta de texto completo
+(`fetchFullTextForVisible`) só processa artigos JÁ visíveis (score
+>= 50), ao fim da rodada, 50 por rodada — a ausência de `full_text`
+é consequência da invisibilidade, não causa. O caso observado
+confirma: o artigo "Douglas Ruas estuda rever concessão do Maracanã
+e mudar gestão do estádio" (`955d83f2`, Vasco Notícias,
+2026-12-10T11:21:06Z) está no banco sem `full_text` e fora do
+`/feed` porque o score pelas regras é **15** (só o sinal de fonte
+dedicada; o título não tem "vasco", pessoa, apelido ou estádio, e
+o "Vasco Notícias" do trecho é boilerplate "O post ... apareceu
+primeiro em" removido antes da pontuação por `cleanForScoring`) —
+15 < 50, abaixo do corte; nem `needs_review` (30–49) ele é. Score
+reproduzido com o `scoreRelevance` real e a config real. Condição
+para um artigo sem texto aparecer no feed: score >= 50 (e não
+`needs_review`) — por exemplo, um artigo visível cuja coleta de
+texto falhou (robots/paywall/timeout) ou que ainda não entrou no
+lote de 50 da rodada aparece no feed só com trecho + link. Nas
+páginas 1 e 2 do `/feed` conferidas em 2026-12-10 (~09:00 -03),
+todos os representantes tinham `full_text` — esperado, porque o
+coletor cobre os visíveis a cada rodada. Nenhuma mudança de
+comportamento neste item, só a investigação.
