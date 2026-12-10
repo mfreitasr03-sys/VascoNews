@@ -74,7 +74,9 @@ describe('App', () => {
     vi.stubGlobal('fetch', mockFetch());
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText(/Projeto independente, sem vínculo oficial/)).toBeInTheDocument();
+      expect(
+        screen.getAllByText(/Projeto independente, sem vínculo oficial/).length,
+      ).toBeGreaterThan(0);
     });
     // Etapa 3.7: a aba "Vídeos" substitui a "Em alta" na barra inferior.
     expect(
@@ -99,7 +101,7 @@ describe('App', () => {
     vi.stubGlobal('fetch', mockFetch());
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText(/Projeto independente/)).toBeInTheDocument();
+      expect(screen.getAllByText(/Projeto independente/).length).toBeGreaterThan(0);
     });
     expect(document.documentElement.dataset.theme).toBe('dark');
   });
