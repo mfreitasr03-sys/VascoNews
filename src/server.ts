@@ -48,15 +48,12 @@ import {
   type SupabaseUser,
 } from './bolao/auth.js';
 import {
-  syncBolaoEdition,
   getBolaoSyncStatus,
-  resolveBolaoSyncConfig,
   type BolaoSyncSummary,
 } from './bolao/sync.js';
-import {
-  ApiFootballNotConfigured,
-  getApiFootballUsage,
-} from './bolao/api-football.js';
+import { syncBolaoFerj } from './bolao/sync-ferj.js';
+import { getFerjUsage } from './bolao/ferj.js';
+import { getApiFootballUsage } from './bolao/api-football.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 
 export const DISCLAIMER =
@@ -1706,11 +1703,19 @@ app.get('/bolao/ranking', handleBolaoRanking);
 app.get('/api/bolao/ranking', handleBolaoRanking);
 
 // ---------------------------------------------------------------------------
-// Bolão — etapa B2: jogos e resultados via API-Football (migration 013).
+// Bolão — etapa B2.1: jogos e resultados via FERJ (migration 014).
 //
-// Sincronização programada DIÁRIA (não ao vivo, sem polling — o plano
-// gratuito tem 100 requisições/dia; a rodada usa 1 requisição, só a
-// lista de jogos; ver src/bolao/sync.ts).
+// A D2 foi SUPERADA: o plano gratuito da API-Football não cobre a
+// temporada 2027 do Carioca (erro da API na 1ª rodada manual do
+// workflow: "Free plans do not have access to this season, try from
+// 2022 to 2024" — 0 jogos). A fonte do Carioca 2027 é a FERJ
+// (Central de Jogos, https://www.fferj.com.br/partidas) — ver
+// src/bolao/ferj.ts, src/bolao/sync-ferj.ts e docs/DECISOES.md (B2.1).
+// O cliente API-Football continua no código, sem uso pelo sync.
+//
+// Sincronização programada DIÁRIA (não ao vivo, sem polling — a FERJ
+// é lida 1x/dia: a visão do mês corrente; +1 para o mês anterior nos
+// 3 primeiros dias do mês; ver src/bolao/sync-ferj.ts).
 //
 //   POST /bolao/admin/sync        (token) dispara a rodada (202 +
 //                                 roda em segundo plano, como o POST
@@ -1718,30 +1723,32 @@ app.get('/api/bolao/ranking', handleBolaoRanking);
 //   GET  /bolao/admin/sync/status (token) último resumo da rodada +
 //                                 estado derivado do banco (contagens
 //                                 por status, último resultado
-//                                 sincronizado) + uso da API no dia.
+//                                 sincronizado) + uso da FERJ no dia
+//                                 (e o uso da API-Football, que fica
+//                                 em 0 — o sync não a chama mais).
 //
 // Autenticação: o MESMO INGEST_TOKEN do POST /ingest (503 sem ele
 // configurado; 401 sem token ou com token errado — aceito em
 // `Authorization: Bearer <token>` ou `X-Ingest-Token`). NUNCA expor
-// sincronização sem autenticação: ela escreve no banco e consome o
-// teto diário da API-Football. Sem API_FOOTBALL_KEY configurada, a
-// rodada termina com erro explícito (last_run.error) sem escrever
-// nada — a chave vai SÓ por env no provedor de hospedagem.
+// sincronização sem autenticação: ela escreve no banco. A FERJ não
+// precisa de chave — sem chave para configurar, a rodada não tem o
+// erro "não configurada" da B2; se a FERJ bloquear ou o layout mudar,
+// a rodada termina com erro explícito em last_run.error, sem escrever
+// dado parcial como se fosse completo.
 //
 // Trava contra execução dupla: reserva em memória NESTE processo
 // (409 se já houver rodada em curso). Entre processos/instâncias a
 // rodada é segura porque todos os writes são upserts por
-// (edition_id, api_fixture_id) — duas rodadas simultâneas convergem
-// para o mesmo estado.
+// (edition_id, ferj_key) — duas rodadas simultâneas convergem para
+// o mesmo estado.
 //
 // Em produção (Render Free, sem worker): um agendador externo chama
 // POST /bolao/admin/sync 1x/dia (de manhã, após a rodada anterior —
 // ex.: 09:00 BRT), no mesmo padrão do POST /ingest — ver
-// docs/DEPLOY.md. O arquivo .github/workflows/bolao-sync.yml NÃO está
-// no branch (a API retorna 403 para .github/workflows/* — o GitHub
-// App "Meta Muse AI" não tem permissão Workflows) e precisa ser
-// CRIADO MANUALMENTE pelo Marlon na interface web do GitHub
-// (Actions → New workflow, colando o YAML da PR da B2).
+// docs/DEPLOY.md. O arquivo .github/workflows/bolao-sync.yml está na
+// main (PR #31, mergeada 2026-12-09): cron diário 12:00 UTC = 09:00
+// BRT, secret `INGEST_TOKEN`. O workflow NÃO mudou com a B2.1 — o
+// contrato do endpoint (202/409, formato do status) é o mesmo.
 // ---------------------------------------------------------------------------
 
 // Rodada em curso NESTE processo (atalho rápido; a segurança entre
@@ -1775,52 +1782,35 @@ async function runBolaoSyncInBackground(
   force: boolean,
 ): Promise<void> {
   try {
-    lastBolaoSync = await syncBolaoEdition(pool, { editionId, force });
+    // B2.1: a rodada é via FERJ (sem chave — não há o erro "não
+    // configurada" da B2; o sync devolve o resumo com ok=false e o
+    // erro explícito quando a FERJ bloqueia ou o layout muda).
+    lastBolaoSync = await syncBolaoFerj(pool, { editionId, force });
   } catch (err) {
-    // Sem API_FOOTBALL_KEY a sincronização nem começa: registra o
-    // erro no status em vez de deixar last_run nulo (o operador vê
-    // o que falta sem precisar ler log).
-    if (err instanceof ApiFootballNotConfigured) {
-      const cfg = resolveBolaoSyncConfig({ editionId, force });
-      lastBolaoSync = {
-        ok: false,
-        edition_id: editionId ?? '',
-        edition_name: cfg.editionName,
-        season: cfg.seasonLabel,
-        league_id: cfg.leagueId,
-        league_name: null,
-        fixtures_fetched: 0,
-        matches_upserted: 0,
-        results_recorded: 0,
-        requests_used: 0,
-        requests_remaining: 0,
-        budget_exhausted: false,
-        started_at: startedAt,
-        finished_at: new Date().toISOString(),
-        error: err.message,
-      };
-      app.log.error({ err, msg: 'bolao_sync_not_configured', run_id: runId });
-    } else {
-      const message = err instanceof Error ? err.message : String(err);
-      app.log.error({ err, msg: 'bolao_sync_error', run_id: runId });
-      lastBolaoSync = {
-        ok: false,
-        edition_id: editionId ?? '',
-        edition_name: '',
-        season: '',
-        league_id: 0,
-        league_name: null,
-        fixtures_fetched: 0,
-        matches_upserted: 0,
-        results_recorded: 0,
-        requests_used: 0,
-        requests_remaining: 0,
-        budget_exhausted: false,
-        started_at: startedAt,
-        finished_at: new Date().toISOString(),
-        error: message,
-      };
-    }
+    // Rede de segurança: o sync FERJ já trata os erros esperados e
+    // devolve resumo; só um erro inesperado chega aqui — registra no
+    // status em vez de deixar last_run nulo (o operador vê o que
+    // aconteceu sem precisar ler log).
+    const message = err instanceof Error ? err.message : String(err);
+    app.log.error({ err, msg: 'bolao_sync_error', run_id: runId });
+    lastBolaoSync = {
+      ok: false,
+      source: 'ferj',
+      edition_id: editionId ?? '',
+      edition_name: '',
+      season: '',
+      league_id: null,
+      league_name: null,
+      fixtures_fetched: 0,
+      matches_upserted: 0,
+      results_recorded: 0,
+      requests_used: 0,
+      requests_remaining: null,
+      budget_exhausted: false,
+      started_at: startedAt,
+      finished_at: new Date().toISOString(),
+      error: message,
+    };
   } finally {
     if (currentBolaoSync?.runId === runId) currentBolaoSync = null;
   }
@@ -1875,6 +1865,9 @@ async function handleBolaoSyncStatus(request: FastifyRequest, reply: FastifyRepl
       : null,
     last_run: lastBolaoSync,
     sync_status: syncStatus,
+    // Uso da FERJ no dia (a fonte atual, B2.1). O uso da API-Football
+    // continua sendo devolvido (fica em 0 — o sync não a chama mais).
+    ferj_usage_today: getFerjUsage(),
     api_usage_today: getApiFootballUsage(),
   };
 }

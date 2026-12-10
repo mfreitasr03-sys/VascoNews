@@ -80,20 +80,28 @@ export interface BolaoSyncOptions {
 
 export interface BolaoSyncSummary {
   ok: boolean;
+  /** Fonte da rodada: 'api-football' (B2) ou 'ferj' (B2.1). */
+  source: 'api-football' | 'ferj';
   edition_id: string;
   edition_name: string;
   season: string;
-  league_id: number;
+  /** Id da liga na fonte — null na FERJ (não há id público de liga). */
+  league_id: number | null;
   league_name: string | null;
   fixtures_fetched: number;
   matches_upserted: number;
   results_recorded: number;
   requests_used: number;
-  requests_remaining: number;
+  /** Restante do teto — null na FERJ (não há teto diário). */
+  requests_remaining: number | null;
   budget_exhausted: boolean;
   started_at: string;
   finished_at: string;
   error?: string;
+  /** Só na FERJ: blocos com cara de jogo que não casaram no parse. */
+  skipped_blocks?: number;
+  /** Só na FERJ: blocos bem formados de outra competição, ignorados. */
+  ignored_other_competitions?: number;
 }
 
 export interface BolaoSyncStatus {
@@ -269,6 +277,7 @@ export async function syncBolaoEdition(
   const client = opts.client ?? customClient ?? createApiFootballClient();
   const summary: BolaoSyncSummary = {
     ok: false,
+    source: 'api-football',
     edition_id: '',
     edition_name: cfg.editionName,
     season: cfg.seasonLabel,

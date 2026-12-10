@@ -31,9 +31,10 @@
 //       budget_exhausted=true e resumo parcial (e com teto 1 a
 //       rodada completa, porque usa só 1 requisição);
 //   (o) HTTP: POST /bolao/admin/sync 503 sem INGEST_TOKEN, 401 com
-//       token errado, 202 + status com resumo (fake), 409 com rodada
-//       em curso; sem API_FOOTBALL_KEY, o last_run registra o erro
-//       explícito sem escrever nada.
+//       token errado, 202 + status com resumo (fake FERJ, B2.1), 409
+//       com rodada em curso; sem chave — a FERJ não precisa de chave:
+//       com página vazia, a rodada completa ok com 0 jogos e nada é
+//       escrito.
 //
 // Nenhum teste aqui faz rede real nem usa chave real: o cliente é
 // stubado (fetch injetado) ou substituído por fake via
@@ -62,7 +63,63 @@ import {
   parseRoundNumber,
   assignRounds,
 } from '../src/bolao/sync.js';
+import { setBolaoFerjSyncClient } from '../src/bolao/sync-ferj.js';
+import type {
+  FerjClient,
+  FerjMonthPage,
+  FerjUsage,
+} from '../src/bolao/ferj.js';
 import { checkApiFootballCoverage } from '../src/bolao/check-coverage.js';
+
+/** Fake da FERJ para o teste HTTP (o): 3 jogos, 1 com resultado. */
+class FakeFerjClientForB2 implements FerjClient {
+  calls = 0;
+  constructor(
+    private opts: { empty?: boolean; fetchGate?: Promise<void> } = {},
+  ) {}
+
+  usage(): FerjUsage {
+    return { date: '2027-01-13', requests: this.calls };
+  }
+
+  async fetchMonth(year: number, month: number): Promise<FerjMonthPage> {
+    this.calls += 1;
+    if (this.opts.fetchGate) await this.opts.fetchGate;
+    if (this.opts.empty) {
+      return {
+        year, month, matches: [], skippedBlocks: 0,
+        ignoredOtherCompetitions: 0, requestsUsed: 1,
+      };
+    }
+    return {
+      year,
+      month,
+      matches: [
+        {
+          date: '2027-01-13', time: '21:00', status: 'finished',
+          competition: 'ESTADUAL · PROFISSIONAL · SÉRIE A',
+          homeTeam: 'Vasco da Gama', awayTeam: 'Madureira',
+          homeScore: 2, awayScore: 1, venue: 'São Januário',
+        },
+        {
+          date: '2027-01-17', time: null, status: 'scheduled',
+          competition: 'ESTADUAL · PROFISSIONAL · SÉRIE A',
+          homeTeam: 'Boavista', awayTeam: 'Vasco da Gama',
+          homeScore: null, awayScore: null, venue: null,
+        },
+        {
+          date: '2027-02-06', time: null, status: 'scheduled',
+          competition: 'ESTADUAL · PROFISSIONAL · SÉRIE A',
+          homeTeam: 'Vasco da Gama', awayTeam: 'Portuguesa',
+          homeScore: null, awayScore: null, venue: null,
+        },
+      ],
+      skippedBlocks: 0,
+      ignoredOtherCompetitions: 0,
+      requestsUsed: 1,
+    };
+  }
+}
 
 const DATABASE_URL =
   process.env.DATABASE_URL ?? 'postgres://vasco:CHANGE_ME@localhost:5432/vasco_news';
@@ -384,6 +441,7 @@ describe.skipIf(!dbAvailable)('bolão B2 — sync + HTTP (Postgres real)', () =>
   afterAll(async () => {
     await pool.query('DELETE FROM bolao_editions WHERE name LIKE $1', ['BOLAO-B2-TESTE%']);
     setBolaoSyncClient(null);
+    setBolaoFerjSyncClient(null);
     await pool.end();
   });
 
@@ -583,7 +641,7 @@ describe.skipIf(!dbAvailable)('bolão B2 — sync + HTTP (Postgres real)', () =>
     expect(okSummary.requests_used).toBe(1);
   });
 
-  it('(o) HTTP: 503/401/202/409 + status; sem chave, erro explícito no last_run', async () => {
+  it('(o) HTTP: 503/401/202/409 + status; FERJ sem chave, página vazia completa ok', async () => {
     const tokenHeaders = { authorization: 'Bearer token-falso-teste-b2' };
     // 503 sem INGEST_TOKEN configurado.
     const savedToken = process.env.INGEST_TOKEN;
@@ -611,14 +669,14 @@ describe.skipIf(!dbAvailable)('bolão B2 — sync + HTTP (Postgres real)', () =>
     );
     const editionId = edition.rows[0].id;
 
-    // 409: segunda chamada enquanto a rodada está em curso (fake com
-    // trava em getFixtures, liberada depois do 409).
+    // 409: segunda chamada enquanto a rodada está em curso (fake FERJ
+    // com trava em fetchMonth, liberada depois do 409).
     let releaseGate!: () => void;
     const gate = new Promise<void>((resolve) => {
       releaseGate = resolve;
     });
-    const slowFake = new FakeApiFootballClient({ fixturesGate: gate });
-    setBolaoSyncClient(slowFake);
+    const slowFake = new FakeFerjClientForB2({ fetchGate: gate });
+    setBolaoFerjSyncClient(slowFake);
     const first = await app.inject({
       method: 'POST', url: '/bolao/admin/sync',
       headers: tokenHeaders, payload: { edition_id: editionId },
@@ -655,18 +713,20 @@ describe.skipIf(!dbAvailable)('bolão B2 — sync + HTTP (Postgres real)', () =>
     }
     expect(lastRun).toBeTruthy();
     expect(lastRun?.ok).toBe(true);
+    expect(lastRun?.source).toBe('ferj');
     expect(lastRun?.results_recorded).toBe(1);
     expect(lastRun?.matches_upserted).toBe(3);
-    setBolaoSyncClient(null);
+    setBolaoFerjSyncClient(null);
 
-    // Sem API_FOOTBALL_KEY (nem fake): 202 aceito, mas o last_run
-    // registra o erro explícito e nada é escrito.
+    // Sem chave: a FERJ não precisa de chave (B2.1) — com a página
+    // vazia, a rodada completa ok com 0 jogos e nada é escrito.
     const edition2 = await pool.query<{ id: string }>(
       `INSERT INTO bolao_editions (name, season, status)
-       VALUES ('BOLAO-B2-TESTE HTTP Sem Chave', '2099', 'draft') RETURNING id`,
+       VALUES ('BOLAO-B2-TESTE HTTP Pagina Vazia', '2099', 'draft') RETURNING id`,
       [],
     );
     const edition2Id = edition2.rows[0].id;
+    setBolaoFerjSyncClient(new FakeFerjClientForB2({ empty: true }));
     const accepted = await app.inject({
       method: 'POST', url: '/bolao/admin/sync',
       headers: tokenHeaders, payload: { edition_id: edition2Id },
@@ -689,12 +749,15 @@ describe.skipIf(!dbAvailable)('bolão B2 — sync + HTTP (Postgres real)', () =>
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
     expect(lastRun2).toBeTruthy();
-    expect(lastRun2?.ok).toBe(false);
-    expect(String(lastRun2?.error ?? '')).toMatch(/API_FOOTBALL_KEY/);
+    expect(lastRun2?.ok).toBe(true);
+    expect(lastRun2?.source).toBe('ferj');
+    expect(lastRun2?.matches_upserted).toBe(0);
+    expect(lastRun2?.results_recorded).toBe(0);
     const matches2 = await pool.query<{ n: string }>(
       'SELECT COUNT(*) AS n FROM bolao_matches WHERE edition_id = $1',
       [edition2Id],
     );
     expect(Number(matches2.rows[0].n)).toBe(0);
+    setBolaoFerjSyncClient(null);
   });
 });
