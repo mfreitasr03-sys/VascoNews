@@ -2,12 +2,9 @@
 
 PWA em React + Vite + TypeScript (mobile-first) que consome a API do
 backend (`src/` na raiz do repo). Não reimplementa backend nem muda o
-schema: no feed, só título, trecho curto, miniatura e link para a fonte
-original. O texto completo só aparece no detalhe da matéria, quando o
-backend coletou (GET /articles/:id, `republicado_integral`) — nunca
-inventado, sempre com autor, fonte e link para a fonte original. Vídeos:
-só o player oficial do YouTube e o link original — nada é baixado nem
-hospedado.
+schema: só título, trecho curto, miniatura e link para a fonte original —
+nunca o texto completo. Vídeos: só o player oficial do YouTube e o link
+original — nada é baixado nem hospedado.
 
 > **Aviso:** projeto independente, sem vínculo oficial com o Club de
 > Regatas Vasco da Gama. O disclaimer aparece em todas as telas. Não
@@ -24,9 +21,7 @@ hospedado.
 | Config | Tema escuro/claro + alertas por tema (só interface nesta etapa) |
 
 Detalhe do cluster: resumo + todos os artigos do fato, cada um com seu
-link "Ler na fonte original". Cada artigo tem o botão "Ler matéria
-completa": com `full_text`, exibe o texto integral com autor (quando
-houver), fonte e link; sem ele, fica o trecho + link, como antes.
+link "Ler na fonte original".
 
 ## Como rodar
 
@@ -39,7 +34,7 @@ npm install
 npm run dev            # http://localhost:5173
 npm run build          # build de produção em app/dist
 npm run preview        # serve o build em http://localhost:4173
-npm test               # 81 testes (vitest + Testing Library)
+npm test               # 45 testes (vitest + Testing Library)
 ```
 
 ### Apontar para o backend
@@ -136,12 +131,11 @@ app/
   src/lib/format.ts     <- datas relativas em pt-BR
   src/lib/storage.ts    <- favoritos, alertas, tema (localStorage)
   src/lib/offline.ts    <- cache do feed (IndexedDB)
-  src/components/       <- ClusterCard, ArticleCard, ClusterDetail, ArticleFullText, Skeleton, Disclaimer, VideoCard, VideoPlayer
+  src/components/       <- ClusterCard, ArticleCard, ClusterDetail, Skeleton, Disclaimer, VideoCard, VideoPlayer
   src/pages/            <- Feed, Vídeos, Busca, Favoritos, Config
   src/styles.css        <- temas escuro (padrão) + claro, mobile-first
   src/videos.css        <- estilos da aba de Vídeos (Etapa 3.7)
-  src/article-full.css  <- estilos da matéria completa (Etapa 3.8)
-  src/test/             <- 81 testes
+  src/test/             <- 45 testes
   vite.config.ts        <- React + PWA (Workbox) + vitest (jsdom)
 ```
 

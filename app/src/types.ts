@@ -1,8 +1,6 @@
 // Tipos espelhando o contrato da API (src/server.ts, Etapas 1, 2 e 3.7).
-// O feed NUNCA recebe corpo completo de matéria: só título, trecho curto,
-// miniatura, fonte, data e link original. O texto completo só vem no
-// detalhe (GET /articles/:id → PublicArticleDetail, Etapa 3.8) e só quando
-// o backend coletou (republicado_integral).
+// O app NUNCA recebe corpo completo de matéria: só título, trecho curto,
+// miniatura, fonte, data e link original.
 
 export interface SourceRef {
   slug: string;
@@ -25,17 +23,6 @@ export interface PublicArticle {
   category: CategoryRef | null;
   disclaimer?: string;
   relevance_score?: number;
-}
-
-// Detalhe de um artigo (GET /articles/:id, Etapa 3.8). Os campos de texto
-// completo só vêm preenchidos quando o backend coletou a matéria integral
-// (republicado_integral=true); sem eles, o app mostra o trecho + link,
-// como antes. republication_basis é metadado do backend e não é exibido.
-export interface PublicArticleDetail extends PublicArticle {
-  full_text?: string | null;
-  original_author?: string | null;
-  republication_basis?: string | null;
-  republicado_integral?: boolean;
 }
 
 export interface ClusterMember {
