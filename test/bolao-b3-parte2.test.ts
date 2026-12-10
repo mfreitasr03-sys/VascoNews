@@ -380,6 +380,29 @@ describe.skipIf(!dbAvailable)('bolão B3 parte 2 — jogos, edições e alias (P
   // edição vigente para a 'draft' mais recente.
   it('(i) sem edição open, a vigente é a draft mais recente', async () => {
     await pool.query('DELETE FROM bolao_editions WHERE id = $1', [editionOpenId]);
+    // A vigente é GLOBAL (não há filtro por arquivo): outros
+    // arquivos de teste podem ter uma edição 'open' viva por alguns
+    // segundos (B4 (j) e follow-up (e) abrem a sua para o CLI; a
+    // B5 abre as suas para o gatilho) — todas são transitórias
+    // (fechadas/apagadas no fim do teste ou do arquivo). Espera
+    // até não haver nenhuma 'open' antes de afirmar, em vez de
+    // depender da ordem de execução dos arquivos em paralelo.
+    for (let attempt = 0; attempt < 120; attempt++) {
+      const probe = await app.inject({
+        method: 'GET', url: '/bolao/editions',
+        headers: authHeaders('token-usuario-a'),
+      });
+      expect(probe.statusCode).toBe(200);
+      const probeBody = probe.json() as Record<string, any>;
+      const open = (probeBody.editions as Array<Record<string, any>>).filter(
+        (e) => e.status === 'open',
+      );
+      if (open.length === 0) break;
+      if (attempt === 119) {
+        throw new Error(`ainda ha edicao open apos 30 s: ${JSON.stringify(open.map((e) => e.id))}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
     const editions = await app.inject({
       method: 'GET', url: '/bolao/editions',
       headers: authHeaders('token-usuario-a'),

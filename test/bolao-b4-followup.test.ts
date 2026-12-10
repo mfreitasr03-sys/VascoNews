@@ -36,6 +36,7 @@ import path from 'node:path';
 import pg from 'pg';
 import { execFileSync } from 'node:child_process';
 import { scoreBolaoMatch, scoreBolaoEdition } from '../src/bolao/score.js';
+import { openBolaoEdition, closeBolaoEdition } from '../src/bolao/editions.js';
 
 const DATABASE_URL =
   process.env.DATABASE_URL ?? 'postgres: <redacted>';
@@ -431,8 +432,30 @@ describe.skipIf(!dbAvailable)('bolão B4 follow-up — correção --force (Postg
   // isso o timeout explícito (o mesmo motivo do flake de timeout
   // já documentado em categories-items).
   it('(e) CLI: --match --force corrige; --match sem --force não muda; --edition --force agrega', { timeout: 60000 }, async () => {
-    // m4: apurado pelo CLI sem --force (10 pts).
-    const out1 = runCli(['--match', matchIds.m4]);
+    // B5: o CLI só apura edição 'open' ou 'closed' — abre a
+    // edição (draft até aqui) e fecha ao fim, para não deixar uma
+    // edição 'open' viva no banco compartilhado (o teste (i) da B3
+    // parte 2 assume que não há outra edição aberta). A abertura
+    // pode recusar com 'outra edicao ja esta aberta' se outro
+    // arquivo em paralelo tem a sua aberta (a B5 abre as suas) —
+    // espera até a vez.
+    let opened: Awaited<ReturnType<typeof openBolaoEdition>> | null = null;
+    for (let attempt = 0; attempt < 120; attempt++) {
+      const r = await openBolaoEdition(pool, editionId);
+      if (r.ok) {
+        opened = r;
+        break;
+      }
+      if (r.error !== 'outra edicao ja esta aberta') {
+        throw new Error(`abertura recusada: ${r.error}`);
+      }
+      if (attempt === 119) throw new Error('outra edicao segue aberta apos 30 s');
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    expect(opened?.ok).toBe(true);
+    try {
+      // m4: apurado pelo CLI sem --force (10 pts).
+      const out1 = runCli(['--match', matchIds.m4]);
     const s1 = JSON.parse(out1) as Record<string, unknown>;
     expect(s1.ok).toBe(true);
     expect(s1.forced).toBe(false);
@@ -476,6 +499,10 @@ describe.skipIf(!dbAvailable)('bolão B4 follow-up — correção --force (Postg
     expect(s4.predictions_already_scored).toBe(7); // m1:4, m2:1, m3:1, m4:1
     expect(s4.predictions_skipped_late).toBe(1); // o tardio de m2
     expect(await scoringOf(predIds.m5a)).toEqual({ points_total: 0, points_score: 0, points_winner: 0, points_scorer: 0 });
+    } finally {
+      const closed = await closeBolaoEdition(pool, editionId);
+      expect(closed.ok).toBe(true);
+    }
   });
 
   it('(f) jogo sem resultado + --force → ok: false, nada escrito', async () => {

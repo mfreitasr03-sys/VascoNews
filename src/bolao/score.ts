@@ -62,10 +62,15 @@
 // preenchido quando o jogo for apurado: a FERJ publica a tabela
 // detalhada em janeiro/2027 e o sync a preenche (B2.1).
 //
-// Gatilho: esta PR NÃO liga a apuração automática dentro do sync.
-// A apuração é função + CLI (`bolao:score`, por jogo e/ou por
-// edição). O gatilho — CLI manual, endpoint admin ou automático
-// após o sync — é decisão de operação/B5 (ver docs/DECISOES.md).
+// Gatilho (B5): o sync da FERJ apura automaticamente ao fim da
+// rodada (ver src/bolao/sync-ferj.ts, fase 6): jogo finalizado com
+// resultado é apurado ao ser registrado, e correção de resultado
+// (sync com --force) re-apura com --force automaticamente. O CLI
+// continua existindo para apuração manual. Apuração SÓ em edição
+// 'open' ou 'closed' — a trava vive nos pontos de entrada (gatilho
+// do sync e CLI, que recusam/pulam edição 'draft'); esta função é
+// o motor de baixo nível e não trava por status (ver o comentário
+// junto à checagem de 'finished' abaixo e docs/DECISOES.md, B5).
 // O ranking (GET /bolao/ranking) lê bolao_scoring e pode ficar até
 // 60 s desatualizado por causa do cache (mesmo TTL das demais
 // listas públicas).
@@ -179,63 +184,102 @@ export async function scoreBolaoMatch(
   }
   const force = options.force === true;
   const scoredAt = now.toISOString();
-  const { rows: matchRows } = await pool.query<BolaoScoreMatchRow>(
-    `SELECT id, edition_id, status, home_score, away_score, kickoff_at
-       FROM bolao_matches WHERE id = $1`,
-    [matchId],
-  );
-  const match = matchRows[0];
-  if (!match) {
-    throw new Error('jogo nao encontrado');
-  }
-  const base: Omit<
-    BolaoScoreMatchSummary,
-    | 'ok'
-    | 'reason'
-    | 'predictions_total'
-    | 'predictions_scored'
-    | 'predictions_skipped_late'
-    | 'predictions_already_scored'
-    | 'predictions_corrected'
-    | 'points_awarded'
-    | 'points_adjusted'
-  > = {
-    match_id: match.id,
-    edition_id: match.edition_id,
-    result:
-      match.home_score !== null && match.away_score !== null
-        ? { home_score: match.home_score, away_score: match.away_score }
-        : null,
-    kickoff_null: match.kickoff_at === null,
-    forced: force,
-    scored_at: scoredAt,
-  };
-  // Só jogo finalizado COM placar é apurável. Jogo agendado,
-  // cancelado ou finalizado sem placar: nada é escrito.
-  if (match.status !== 'finished' || match.home_score === null || match.away_score === null) {
-    return {
-      ...base,
-      ok: false,
-      reason: 'jogo sem resultado registrado',
-      predictions_total: 0,
-      predictions_scored: 0,
-      predictions_skipped_late: 0,
-      predictions_already_scored: 0,
-      predictions_corrected: 0,
-      points_awarded: 0,
-      points_adjusted: 0,
-    };
-  }
-  const resultHome = match.home_score;
-  const resultAway = match.away_score;
-  const kickoffAt = match.kickoff_at === null ? null : new Date(match.kickoff_at);
-  // locked_at do palpite: o kickoff quando conhecido; sem hora
-  // conhecida, o instante da apuração (nunca se inventa hora).
-  const lockedAt = kickoffAt ?? now;
+  const emptySummary = (
+    base: Omit<
+      BolaoScoreMatchSummary,
+      | 'ok'
+      | 'reason'
+      | 'predictions_total'
+      | 'predictions_scored'
+      | 'predictions_skipped_late'
+      | 'predictions_already_scored'
+      | 'predictions_corrected'
+      | 'points_awarded'
+      | 'points_adjusted'
+    >,
+    reason: string,
+  ): BolaoScoreMatchSummary => ({
+    ...base,
+    ok: false,
+    reason,
+    predictions_total: 0,
+    predictions_scored: 0,
+    predictions_skipped_late: 0,
+    predictions_already_scored: 0,
+    predictions_corrected: 0,
+    points_awarded: 0,
+    points_adjusted: 0,
+  });
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    // Achado nº 7 (revisão de terceira via da PR #36, fechado na
+    // B5): o jogo é lido DENTRO da transação, com FOR UPDATE — a
+    // leitura fora da transação permitia que o sync corrigisse o
+    // resultado entre a leitura e o COMMIT e a apuração gravasse os
+    // pontos do resultado antigo. O lock na linha do jogo também
+    // fecha a corrida B3↔B4 (achado nº 4): o upsert do palpite
+    // (POST /bolao/predictions) lê o jogo com o MESMO FOR UPDATE
+    // dentro da sua transação — os dois caminhos se serializam por
+    // jogo: ou o palpite entra antes e é apurado com o valor novo,
+    // ou a apuração entra antes e o palpite é recusado (jogo
+    // finalizado). FOR UPDATE OF m trava só a linha do jogo, não
+    // a da edição (o JOIN só lê o status dela).
+    const { rows: matchRows } = await client.query<BolaoScoreMatchRow>(
+      `SELECT id, edition_id, status, home_score, away_score, kickoff_at
+         FROM bolao_matches WHERE id = $1 FOR UPDATE`,
+      [matchId],
+    );
+    const match = matchRows[0];
+    if (!match) {
+      await client.query('ROLLBACK');
+      throw new Error('jogo nao encontrado');
+    }
+    const base: Omit<
+      BolaoScoreMatchSummary,
+      | 'ok'
+      | 'reason'
+      | 'predictions_total'
+      | 'predictions_scored'
+      | 'predictions_skipped_late'
+      | 'predictions_already_scored'
+      | 'predictions_corrected'
+      | 'points_awarded'
+      | 'points_adjusted'
+    > = {
+      match_id: match.id,
+      edition_id: match.edition_id,
+      result:
+        match.home_score !== null && match.away_score !== null
+          ? { home_score: match.home_score, away_score: match.away_score }
+          : null,
+      kickoff_null: match.kickoff_at === null,
+      forced: force,
+      scored_at: scoredAt,
+    };
+    // Apuração SÓ em edição 'open' ou 'closed' (B5): a trava vive
+    // nos PONTOS DE ENTRADA — o gatilho do sync (que pula jogos de
+    // edição 'draft') e o CLI (que recusa edição 'draft') — e NÃO
+    // nesta função, que é o motor de baixo nível usado também
+    // pelos testes. Motivo: a trava aqui obrigaria os testes de
+    // apuração (B4/follow-up) a semear edições 'open', e uma edição
+    // 'open' de outro arquivo em paralelo quebra o teste (i) da
+    // B3 parte 2 ("sem edição open, a vigente é a draft mais
+    // recente" — a vigente é global). Ver docs/DECISOES.md (B5).
+    // Só jogo finalizado COM placar é apurável. Jogo agendado,
+    // cancelado ou finalizado sem placar: nada é escrito.
+    if (match.status !== 'finished' || match.home_score === null || match.away_score === null) {
+      await client.query('ROLLBACK');
+      return emptySummary(base, 'jogo sem resultado registrado');
+    }
+    const resultHome = match.home_score;
+    const resultAway = match.away_score;
+    const kickoffAt = match.kickoff_at === null ? null : new Date(match.kickoff_at);
+    // locked_at do palpite: o kickoff quando conhecido; sem hora
+    // conhecida, o instante da apuração (nunca se inventa hora).
+    const lockedAt = kickoffAt ?? now;
+
     const { rows: predictions } = await client.query<BolaoScorePredictionRow>(
       `SELECT id, user_id, home_score, away_score, updated_at, locked_at
          FROM bolao_predictions WHERE match_id = $1 ORDER BY user_id ASC`,
@@ -405,7 +449,11 @@ export async function scoreBolaoMatch(
       points_adjusted: pointsAdjusted,
     };
   } catch (err) {
-    await client.query('ROLLBACK');
+    // ROLLBACK defensivo: se a transação já terminou (COMMIT ok e
+    // erro depois dele, ou ROLLBACK já feito num retorno antecipado
+    // que lançou), o ROLLBACK falha com "no transaction in progress"
+    // — não pode mascarar o erro original.
+    await client.query('ROLLBACK').catch(() => undefined);
     throw err;
   } finally {
     client.release();
