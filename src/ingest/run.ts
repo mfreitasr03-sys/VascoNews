@@ -166,6 +166,42 @@ export async function storeArticle(
   if (article.publishedAt && article.publishedAt < ctx.retentionCutoff) {
     return { status: 'too_old' };
   }
+  // Guarda de duplicata por (fonte, título normalizado, published_at):
+  // o mesmo post pode aparecer no feed com URLs diferentes quando o
+  // site muda a categoria primária do post — o permalink do Vasco
+  // Notícias é /%categoria%/%slug%/ e a categoria muda. Observado de
+  // verdade em 2026-12-10: o post "Vasco avança por Kaio César e
+  // discute empréstimo com o Al-Hilal" foi ingerido duas vezes
+  // (39e6ac32 como /noticias/<slug>/ e 4c64513f como
+  // /exclusivas/<slug>/, mesmo título, mesma fonte e mesmo
+  // published_at 2026-12-09T12:26:19Z) — e o mesmo par se repetiu em
+  // "Torcida do Vasco escolhe favorito para assumir a camisa 10 em
+  // 2027" (3a3ac485 /noticias/, 0b03a733 /exclusivas/). A URL canônica
+  // não colapsa o segmento de categoria (e nem deve: em geral, o
+  // caminho faz parte da URL), então o url_hash difere e o
+  // ON CONFLICT (url_hash) não dispara — e o caminho real não tinha
+  // nenhuma guarda por título (só o dry-run checava isDuplicateTitle).
+  // A tríplice exata identifica o mesmo post sem risco de falso
+  // positivo: dois artigos distintos da mesma fonte, com título
+  // normalizado idêntico, publicados no mesmo segundo, não existem
+  // na prática. published_at NULL pula a guarda (não há instante
+  // para comparar — fica só o url_hash). A similaridade de título
+  // (0,85, dedup.ts) continua só no dry-run, de propósito: dois
+  // artigos distintos com títulos quase idênticos não podem ser
+  // descartados no caminho real. Corrida residual: duas rodadas
+  // paralelas inserindo as duas variantes ao mesmo tempo passariam
+  // pela guarda juntas (sem índice UNIQUE para arbitrar) — em
+  // produção as rodadas são serializadas pelo lease de ingestão e,
+  // dentro de uma rodada, os itens do mesmo feed são processados em
+  // sequência, então a janela não existe no caminho normal.
+  const titleNorm = normalizeTitle(article.title);
+  if (article.publishedAt) {
+    const { rows: samePost } = await ctx.pool.query<{ id: string }>(
+      `SELECT id FROM articles WHERE source_id = $1 AND title_norm = $2 AND published_at = $3 LIMIT 1`,
+      [sourceId, titleNorm, article.publishedAt],
+    );
+    if (samePost.length > 0) return { status: 'dup_title' };
+  }
   // Retirada ativa (política editorial): o conteúdo retirado NÃO é
   // (re)inserido. A trava é o WHERE NOT EXISTS do próprio INSERT —
   // sem round-trip extra no caminho feliz — e o rowCount 0 é
@@ -195,7 +231,7 @@ export async function storeArticle(
         article.imageUrl,
         article.publishedAt,
         article.lang,
-        normalizeTitle(article.title),
+        titleNorm,
         JSON.stringify(article.raw),
         // Autor original do RSS (regra 1 da republicação integral,
         // art. 46, I, a); NULL quando não assinado — a exceção permite.
@@ -458,6 +494,7 @@ export async function ingestSource(
       for (const article of articles) {
         const res = await storeArticle(ctx, source, article);
         if (res.status === 'dup_url') stats.duplicatesUrl++;
+        else if (res.status === 'dup_title') stats.duplicatesTitle++;
         else if (res.status === 'too_old') stats.skippedTooOld++;
         else if (res.status === 'taken_down') stats.skippedTakedown = (stats.skippedTakedown ?? 0) + 1;
         else {
