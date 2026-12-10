@@ -1649,3 +1649,81 @@ outro arquivo de teste cria edição `'open'` (verificado por grep —
 todos usam `'draft'`), e as edições daqui têm `created_at`
 explícito em 2098 (mais recente que as edições "agora" dos outros
 arquivos).
+
+## Bolão — etapa B4: apuração automática (sem migration nova)
+
+Apuração dos palpites a partir do resultado registrado, em
+`src/bolao/score.ts` (função) + `src/bolao/score-cli.ts` (CLI
+`bolao:score`, por jogo `--match <uuid>` e por edição
+`--edition <uuid>`). Sem migration nova: o schema da B0 já cobre
+`bolao_scoring` (prediction_id UNIQUE, CHECK de total),
+`bolao_points_history` (prediction_id UNIQUE, append-only) e
+`locked_at` em `bolao_predictions`.
+
+**Regras de pontuação (D3, sem artilheiro):** placar exato 10
+(`points_score`); vencedor certo com placar errado 3
+(`points_winner`) — o empate certo conta como vencedor certo;
+resto 0. `points_scorer` é SEMPRE 0 (não há bônus de artilheiro,
+retirado por decisão de Marlon, 2026-12-09 ~21:41 -03) e
+`points_total` é a soma (CHECK do schema). Nada de autor do gol
+em código, docs ou testes.
+
+**O que a apuração escreve (uma transação por jogo):** uma linha
+em `bolao_scoring` e uma em `bolao_points_history` por palpite
+apurado, com `scored_at`, e `locked_at` do palpite. O `locked_at`
+é o kickoff quando conhecido; sem hora conhecida, o instante da
+apuração — nunca se inventa hora. A B3 deixou `locked_at` NULL e
+documentou que a B4 o preencheria ao apurar; é o que acontece
+aqui, para todos os palpites do jogo (apurados, já apurados e
+tardios).
+
+**Idempotência:** re-apurar o mesmo jogo NÃO duplica pontos nem
+histórico — o palpite já apurado é detectado pela linha existente
+em `bolao_scoring` (`ON CONFLICT DO NOTHING`) e contado como
+`already_scored`. O resultado é tratado como final depois de
+apurado: uma correção de resultado NÃO re-apura sozinha (exige
+intervenção manual — decisão de operação/B5).
+
+**Filtro de pontualidade:** só é apurado o palpite com
+`updated_at` ANTERIOR ao `kickoff_at`. Um palpite editado depois
+do apito fica fora da apuração (`skipped_late`, sem linha de
+apuração nem de histórico) — a B3 já bloqueia edição pós-apito
+quando o kickoff é conhecido, então o tardio só existe se o
+kickoff_at foi preenchido depois da edição (ou por escrita
+direta no banco).
+
+**DECISÃO (kickoff_at NULL):** quando o kickoff_at ainda é NULL
+no momento da apuração, o filtro por horário NÃO se aplica — o
+palpite é apurado normalmente e o resumo marca `kickoff_null:
+true`. Não se inventa hora. O risco residual é um palpite criado
+depois do apito real mas antes do sync marcar o jogo como
+`finished` (a B3 só bloqueia criação em jogo finished) — janela
+de horas, mitigada pelo sync diário, que preenche o kickoff_at
+em janeiro, antes do campeonato. Na prática o kickoff_at já
+estará preenchido quando o jogo for apurado: a FERJ publica a
+tabela detalhada em janeiro/2027 e o sync a preenche (B2.1).
+
+**Gatilho — DECISÃO:** esta etapa NÃO liga a apuração automática
+dentro do sync. A apuração é função + CLI. O gatilho — CLI manual,
+endpoint admin ou automático após o sync — é decisão de
+operação/B5. O ranking (`GET /bolao/ranking`) lê `bolao_scoring`
+e pode ficar até 60 s desatualizado por causa do cache (mesmo TTL
+das demais listas públicas).
+
+**Só apura jogo finalizado COM placar:** jogo agendado,
+cancelado ou finalizado sem placar devolve `ok: false` sem
+escrever nada. A apuração por edição só olha jogos `finished`
+(agendados/cancelados nem entram em `matches_total`).
+
+**Testes em `test/bolao-b4.test.ts` (11 testes (0)–(j), dados
+sintéticos — nenhum jogo do Carioca foi disputado ainda; estreia
+13/01/2027; a validação real só vem após o 1º jogo): exato 10,
+vencedor 3, erro 0, empate exato/vencedor/errado, re-apuração sem
+duplicar, tardio fora + pontual apurado, kickoff NULL apurado,
+jogo sem resultado, edição idempotente, CLI `--match` (ok e
+inexistente).** O seed do teste usa retry de deadlock (40P01)
+nos inserts — sob execução paralela da suite completa outro
+arquivo pode travar as mesmas páginas de índice; o mesmo flake
+de paralelismo já documentado nas auditorias das PRs #32–#35
+(produção não precisa disso: o CLI apura um jogo por vez,
+sequencialmente).

@@ -37,6 +37,7 @@
     "migrate": "tsx src/migrate.ts",
     "seed": "tsx src/seed.ts",
     "bolao:sync": "tsx src/bolao/sync-cli.ts",
+    "bolao:score": "tsx src/bolao/score-cli.ts",
     "bolao:check-coverage": "tsx src/bolao/check-coverage.ts",
     "start": "node dist/server.js",
     "test": "vitest run",
