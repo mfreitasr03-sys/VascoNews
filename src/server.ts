@@ -1624,8 +1624,17 @@ app.get('/api/bolao/me/history', handleBolaoHistory);
 // predictions → usuário e matches → edição. Só entram usuários com
 // ao menos um palpite apurado (sem scoring, sem linha). Desempate
 // (D3, sem o critério de artilheiro — retirado por decisão de Marlon,
-// 2026-12-09 ~21:41 -03): total DESC, exatos DESC, vencedores DESC,
-// nome ASC. O nome de exibição é o nome do cadastro; quem ainda não
+// 2026-12-09 ~21:41 -03): total DESC, exatos DESC, vencedores DESC.
+// O NOME NÃO DESEMPATA: usuários totalmente empatados (mesmo total,
+// mesmos exatos, mesmos acertos de vencedor) têm a MESMA posição
+// (ex aequo), calculada por RANK() sobre os três critérios —
+// nenhuma ordem fabricada. O empate persistente é decidido por
+// SORTEIO PÚBLICO conforme o regulamento (decisão de Marlon,
+// 2026-12-09 ~22:00 -03); o procedimento do sorteio fica para a
+// B5/lançamento — não há endpoint nem registro de sorteio nesta
+// etapa (ver docs/DECISOES.md). A ordem de exibição entre empatados
+// é só um estabilizador determinístico (user_id ASC) e não decide
+// posição. O nome de exibição é o nome do cadastro; quem ainda não
 // completou o perfil aparece como "Torcedor vascaíno". NUNCA e-mail
 // ou telefone na resposta. Cache de 60 s, como as demais listas
 // públicas (o ranking só muda quando a B4 apura).
@@ -1649,28 +1658,38 @@ async function handleBolaoRanking(request: FastifyRequest, reply: FastifyReply) 
     points_score: number;
     points_winner: number;
     scored_predictions: number;
+    position: number;
   }>(
-    `SELECT u.id AS user_id,
-            COALESCE(NULLIF(TRIM(u.name), ''), 'Torcedor vascaíno') AS display_name,
-            COALESCE(SUM(s.points_total), 0)::int AS points_total,
-            COALESCE(SUM(s.points_score), 0)::int AS points_score,
-            COALESCE(SUM(s.points_winner), 0)::int AS points_winner,
-            COUNT(s.id)::int AS scored_predictions
-       FROM bolao_scoring s
-       JOIN bolao_predictions p ON p.id = s.prediction_id
-       JOIN bolao_matches m ON m.id = p.match_id
-       JOIN users u ON u.id = p.user_id
-      WHERE m.edition_id = $1
-      GROUP BY u.id, u.name
+    // RANK() sobre os três critérios de desempate: empate total
+    // repete a posição (ex aequo). O ORDER BY final só estabiliza a
+    // exibição (user_id ASC) — não decide posição nem desempata.
+    `SELECT user_id, display_name, points_total, points_score,
+            points_winner, scored_predictions,
+            RANK() OVER (ORDER BY points_total DESC, points_score DESC,
+                                  points_winner DESC)::int AS position
+       FROM (
+         SELECT u.id AS user_id,
+                COALESCE(NULLIF(TRIM(u.name), ''), 'Torcedor vascaíno') AS display_name,
+                COALESCE(SUM(s.points_total), 0)::int AS points_total,
+                COALESCE(SUM(s.points_score), 0)::int AS points_score,
+                COALESCE(SUM(s.points_winner), 0)::int AS points_winner,
+                COUNT(s.id)::int AS scored_predictions
+           FROM bolao_scoring s
+           JOIN bolao_predictions p ON p.id = s.prediction_id
+           JOIN bolao_matches m ON m.id = p.match_id
+           JOIN users u ON u.id = p.user_id
+          WHERE m.edition_id = $1
+          GROUP BY u.id, u.name
+       ) AS agg
       ORDER BY points_total DESC, points_score DESC,
-               points_winner DESC, display_name ASC, u.id ASC
+               points_winner DESC, user_id ASC
       LIMIT $2`,
     [editionId, limit],
   );
   const body = {
     edition_id: editionId,
-    ranking: rows.map((r, i) => ({
-      position: i + 1,
+    ranking: rows.map((r) => ({
+      position: r.position,
       display_name: r.display_name,
       points_total: r.points_total,
       points_score: r.points_score,

@@ -1085,17 +1085,20 @@ matches, vazio até a B4 preencher; `limit` 1–100, padrão 20);
 `GET /bolao/ranking` (público; exige `edition_id` UUID válido;
 posição + nome de exibição + pontos, agregando `bolao_scoring` via
 predictions→usuário e matches→edição; desempate total DESC, exatos
-DESC, vencedores DESC, nome ASC — sem o critério de artilheiro,
-retirado por decisão de Marlon, 2026-12-09 ~21:41 -03, com a correção
-incluída na PR da B2; NUNCA
-e-mail/telefone; cache de 60 s como as demais listas públicas).
-Quem ainda não completou o perfil aparece no ranking como
-"Torcedor vascaíno". Só entram no ranking usuários com ao menos um
-palpite apurado. (Detalhe: com total = soma dos componentes, fixar
-total + exatos determina os vencedores — o desempate por vencedores
-nunca muda a ordem sozinho; ele existe por fidelidade à ordem D3.
-O passo final continua sendo nome ASC (determinístico), como
-implementado na B1 — não há sorteio aleatório.)
+DESC, vencedores DESC — sem o critério de artilheiro, retirado por
+decisão de Marlon, 2026-12-09 ~21:41 -03, com a correção incluída na
+PR da B2; NUNCA e-mail/telefone; cache de 60 s como as demais
+listas públicas). Quem ainda não completou o perfil aparece no
+ranking como "Torcedor vascaíno". Só entram no ranking usuários com
+ao menos um palpite apurado. (Detalhe: com total = soma dos
+componentes, fixar total + exatos determina os vencedores — o
+desempate por vencedores nunca muda a ordem sozinho; ele existe por
+fidelidade à ordem D3. O NOME NÃO DESEMPATA: empate total (mesmo
+total, mesmos exatos, mesmos vencedores) = MESMA posição, ex aequo,
+via RANK() — decisão de Marlon, 2026-12-09 ~22:00 -03, com a
+correção incluída na PR da B2. O empate persistente é decidido por
+SORTEIO PÚBLICO conforme o regulamento; o procedimento do sorteio
+fica para a B5/lançamento — ver seção B2.)
 
 Testes em `test/bolao-b1.test.ts` (14 testes: migration 2x + RLS,
 profile 400/409, isolamento, RLS nível banco como
@@ -1120,10 +1123,23 @@ jogo) e sem busca de eventos de gol nem de escalações — o sync
 carrega jogos + resultado oficial apenas. A migration 013 perdeu a
 alínea (c) (`goals_scored`); o check-coverage verifica só liga +
 jogos/resultados (2 requisições); o desempate do ranking perdeu o
-critério de artilheiro (total → exatos → vencedores → nome) — a
+critério de artilheiro (total → exatos → vencedores) — a
 correção do ranking (endpoint da B1, já mergeado) entra nesta
 mesma PR porque a B2 mexe no mesmo domínio. `bolao_match_players`
 fica sem uso por enquanto (reservada, ver B0 acima).
+
+**Desempate final por sorteio público (decisão de Marlon, 2026-12-09
+~22:00 -03, antes do merge desta PR):** o nome NÃO é critério de
+desempate do ranking. Usuários totalmente empatados (mesmo total,
+mesmos exatos, mesmos acertos de vencedor) ficam com a MESMA
+posição (ex aequo), calculada por `RANK()` no endpoint
+`GET /bolao/ranking` — nenhuma ordem fabricada. O empate persistente
+é decidido por sorteio público conforme o regulamento. O
+procedimento do sorteio (como é feito, quando, e como o resultado é
+registrado) fica para a B5/lançamento; NÃO há endpoint de sorteio
+nem mecanismo de registro nesta PR. Se um registro do resultado do
+sorteio se mostrar indispensável, ele é follow-up para decisão de
+Marlon — não implementado por conta própria.
 
 **D2 — fonte de resultados é a API-Football, plano gratuito**
 (100 requisições/dia, 10/min, sem cartão; base

@@ -9,8 +9,8 @@
 -- API_FOOTBALL_KEY no provedor de hospedagem — nunca no repo, no
 -- chat, em logs ou na PR.
 --
--- A B2 PREENCHE as tabelas da B0 (bolao_editions, bolao_matches,
--- bolao_match_players) e registra resultados — não cria tabela nova.
+-- A B2 PREENCHE as tabelas da B0 (bolao_editions, bolao_matches)
+-- e registra resultados — não cria tabela nova.
 -- Esta migration só adiciona os campos que a sincronização precisa:
 --
 -- (a) bolao_editions.api_league_id / api_season: o mapeamento

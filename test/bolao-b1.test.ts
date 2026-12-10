@@ -20,9 +20,13 @@
 //   (g) history vazio para usuário novo e preenchido após insert
 //       simulando a B4;
 //   (h) ranking público: exige edition_id, ordena com desempate
-//       (total → exatos → vencedores → nome, sem o critério de
+//       (total → exatos → vencedores, sem o critério de
 //       artilheiro — retirado por decisão de Marlon, 2026-12-09
-//       ~21:41 -03) e NÃO expõe e-mail/telefone;
+//       ~21:41 -03) e NÃO expõe e-mail/telefone; empate total =
+//       MESMA posição (ex aequo, RANK() — decisão de Marlon,
+//       2026-12-09 ~22:00 -03: o nome NÃO desempata; o empate
+//       persistente é decidido por sorteio público, ver
+//       docs/DECISOES.md);
 //   (i) 401 sem token / com token inválido; 503 sem SUPABASE_URL
 //       configurado (o ranking é público e não é afetado).
 //   Correções da auditoria da PR #29 (testes j–n):
@@ -490,20 +494,24 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     expect(historyA.every((h) => h.match.id !== match2Ids[1])).toBe(true);
   });
 
-  it('(h) ranking: exige edition_id, ordena com desempate e não expõe e-mail/telefone', async () => {
+  it('(h) ranking: exige edition_id, empate total = mesma posição, e não expõe e-mail/telefone', async () => {
     // Massa (pontuação SEM artilheiro: exato 10, vencedor 3, máx. 10/jogo):
     // - Ana (D): jogo 1 = 10 (exato 10, vencedores 0)
     // - Zeca (A): jogo 1 = 10 (exato 10, vencedores 0)
-    //   → empate em total e exatos: nome ASC decide (Ana antes de Zeca).
+    //   → empate em total e exatos: NOME NÃO DESEMPATA — Ana e Zeca
+    //     ficam com a MESMA posição 1 (ex aequo, RANK()). A ordem de
+    //     exibição entre elas é só o estabilizador (user_id ASC, UUIDs
+    //     aleatórios) e não é pinada aqui.
     // - Beto (B): jogos 1–3 = 3 + 3 + 3 = 9 (exatos 0, vencedores 9)
-    //   → terceiro, por total.
+    //   → terceiro, por total (posição 3: RANK() pula o 2).
     // - Celia (F): jogos 1–2 = 3 + 3 = 6 → quarta, por total.
     // - Rui (C): jogo 3 = 3 (vencedor) → último, por total.
     // Detalhe: com 10/3, fixar total + exatos determina os vencedores
     // (total = 10×exatos + 3×vencedores) — o passo "vencedores" do
     // desempate nunca desempataria sozinho; ele existe por fidelidade
     // à ordem D3 (ver docs/DECISOES.md, B1). O teste pina total →
-    // exatos → nome no empate total Ana/Zeca.
+    // exatos → vencedores e a posição compartilhada (1, 1) no empate
+    // total Ana/Zeca — o nome não decide nada.
     await createProfile('token-usuario-d', 'Ana', '(21) 99999-0013');
     await createProfile('token-usuario-f', 'Celia', '(21) 99999-0014');
     const predD = await insertPrediction(USER_D, matchIds[0]);
@@ -539,10 +547,17 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     expect(first.headers['x-cache']).toBe('MISS');
     const body = first.json() as Record<string, any>;
     expect(body.edition_id).toBe(editionId);
-    const names = (body.ranking as Array<Record<string, any>>).map((r) => r.display_name);
-    expect(names).toEqual(['Ana', 'Zeca', 'Beto', 'Celia', 'Rui']);
+    // Empate total Ana/Zeca: MESMA posição 1 (ex aequo); RANK()
+    // pula a posição 2 — Beto é 3º, Celia 4ª, Rui 5º.
     const positions = (body.ranking as Array<Record<string, any>>).map((r) => r.position);
-    expect(positions).toEqual([1, 2, 3, 4, 5]);
+    expect(positions).toEqual([1, 1, 3, 4, 5]);
+    // Os dois 1ºs são Ana e Zeca — em qualquer ordem de exibição
+    // (o nome não decide nada; a ordem entre empatados não é pinada).
+    const firstPlace = (body.ranking as Array<Record<string, any>>)
+      .filter((r) => r.position === 1)
+      .map((r) => r.display_name)
+      .sort();
+    expect(firstPlace).toEqual(['Ana', 'Zeca']);
     const totals = (body.ranking as Array<Record<string, any>>).map((r) => r.points_total);
     expect(totals).toEqual([10, 10, 9, 6, 3]);
     // Nada de e-mail/telefone em nenhuma linha.
