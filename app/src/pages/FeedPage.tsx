@@ -5,7 +5,6 @@ import { categoryLabel } from '../types';
 import { loadFeedCache, saveFeedCache } from '../lib/offline';
 import { ClusterCard as Card } from '../components/ClusterCard';
 import { SkeletonList } from '../components/Skeleton';
-import { Disclaimer } from '../components/Disclaimer';
 import { FilterMenu } from '../components/FilterMenu';
 
 const FALLBACK_CATEGORIES: CategoryInfo[] = [
@@ -170,8 +169,6 @@ export function FeedPage({ favoriteIds, onToggleFavorite, onOpen }: Props) {
           </div>
         </FilterMenu>
       </div>
-
-      <Disclaimer />
 
       {refreshing && <p className="refreshing" role="status">Atualizando…</p>}
       {offline && (

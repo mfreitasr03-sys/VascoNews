@@ -73,4 +73,26 @@ describe('VideosPage', () => {
     });
     expect(screen.getByRole('button', { name: 'Tentar novamente' })).toBeInTheDocument();
   });
+
+  it('ao clicar em Assistir, rola a página até o player', async () => {
+    const scrollIntoView = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      vi.stubGlobal('fetch', mockFetch(oneVideo));
+      render(<VideosPage />);
+      await waitFor(() => {
+        expect(screen.getByText('Vasco vence clássico nos pênaltis')).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Assistir' }));
+      await waitFor(() => {
+        expect(
+          screen.getByRole('button', { name: 'Fechar player' }),
+        ).toBeInTheDocument();
+      });
+      expect(scrollIntoView).toHaveBeenCalled();
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
 });

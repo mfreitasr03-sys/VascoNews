@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { ALERT_TOPICS, categoryLabel, type AlertTopic } from '../types';
 import { loadAlerts, saveAlerts, type AlertPrefs } from '../lib/storage';
 import type { Theme } from '../lib/storage';
-import { Disclaimer } from '../components/Disclaimer';
 import { FaqPage } from './FaqPage';
 
 // Configurações: tema + alertas por tema.
@@ -30,7 +29,6 @@ export function SettingsPage({
 
   return (
     <div>
-      <Disclaimer />
       <section className="settings-section" aria-labelledby="tema-titulo">
         <h2 id="tema-titulo">Aparência</h2>
         <div className="segmented" role="group" aria-label="Tema do app">
@@ -83,11 +81,7 @@ export function SettingsPage({
       <section className="settings-section" aria-labelledby="sobre-titulo">
         <h2 id="sobre-titulo">Sobre</h2>
         <img className="about-logo" src="/logo.svg" alt="Vasco News — Portal independente" />
-        <p className="page-note">
-          Vasco News — portal independente de notícias sobre o Vasco da
-          Gama. Não é oficial e não tem vínculo com o clube. Exibimos a
-          matéria completa, com crédito à fonte. Versão 0.1.0 (Etapa 3).
-        </p>
+        <p className="page-note">Versão 0.1.0 (Etapa 3).</p>
         <button type="button" className="btn" onClick={() => setShowFaq(true)}>
           Perguntas frequentes
         </button>

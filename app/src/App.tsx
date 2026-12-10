@@ -40,8 +40,8 @@ export function App() {
   // sem cluster — ver ArticleDetail).
   const [selectedArticle, setSelectedArticle] = useState<PublicArticle | null>(null);
   const [online, setOnline] = useState(() => navigator.onLine);
-  // Home sem cards (3.6e): a aba Feed mostra a publicidade (HomeView) e,
-  // logo abaixo, a lista completa de notícias — numa única rolagem.
+  // Home sem cards (3.6e): a aba Feed mostra a foto da torcida (HomeView)
+  // e, logo abaixo, a lista completa de notícias — numa única rolagem.
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -74,6 +74,8 @@ export function App() {
     window.scrollTo(0, 0);
   }, []);
 
+  // Etapa 3.8e: a troca de tema saiu do cabeçalho — vive na aba Config
+  // (SettingsPage), com o mesmo comportamento e persistência.
   return (
     <div className="app">
       <header className="app-header">
@@ -84,14 +86,6 @@ export function App() {
             <p className="brand-sub">Portal independente · não oficial</p>
           </div>
         </div>
-        <button
-          type="button"
-          className="btn btn-ghost theme-toggle"
-          aria-label={theme === 'dark' ? 'Mudar para modo claro' : 'Mudar para modo escuro'}
-          onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-        >
-          {theme === 'dark' ? '☀ Claro' : '☾ Escuro'}
-        </button>
       </header>
 
       {!online && (

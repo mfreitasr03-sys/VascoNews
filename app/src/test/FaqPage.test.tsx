@@ -17,15 +17,16 @@ describe('FaqPage', () => {
     vi.unstubAllGlobals();
   });
 
-  it('mostra as 5 perguntas e respostas, o aviso de não oficial e o link da política', () => {
+  it('mostra as 5 perguntas e respostas e o link da política', () => {
     render(<FaqPage onBack={() => {}} />);
     expect(
       screen.getByRole('heading', { name: 'Perguntas frequentes' }),
     ).toBeInTheDocument();
-    // Aviso de não oficial (Disclaimer).
+    // Etapa 3.8e: o aviso (Disclaimer) saiu da FAQ — as perguntas e
+    // respostas continuam intactas.
     expect(
-      screen.getByText(/Projeto independente, sem vínculo oficial/),
-    ).toBeInTheDocument();
+      screen.queryByText(/Projeto independente, sem vínculo oficial/),
+    ).not.toBeInTheDocument();
     for (const question of QUESTIONS) {
       expect(screen.getByRole('heading', { name: question })).toBeInTheDocument();
     }

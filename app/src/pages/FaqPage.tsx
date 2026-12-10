@@ -1,4 +1,3 @@
-import { Disclaimer } from '../components/Disclaimer';
 
 // FAQ — texto final aprovado por Marlon em 2026-12-09 (docs/FAQ.md, PR #18).
 // Transcrição fiel: nenhuma pergunta ou resposta foi reescrita ou resumida.
@@ -43,7 +42,6 @@ export function FaqPage({ onBack }: { onBack: () => void }) {
       <button type="button" className="btn" onClick={onBack}>
         ← Voltar
       </button>
-      <Disclaimer />
       <h1 className="page-title">Perguntas frequentes</h1>
       {FAQ_ITEMS.map((item) => (
         <section key={item.question} className="settings-section">
