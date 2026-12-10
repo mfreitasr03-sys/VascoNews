@@ -3,6 +3,7 @@ import {
   API_BASE,
   buildArticlesUrl,
   buildFeedUrl,
+  fetchArticle,
   fetchFeed,
   ApiError,
 } from '../api';
@@ -96,5 +97,38 @@ describe('fetchFeed', () => {
   it('lança ApiError status 0 quando não há rede', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
     await expect(fetchFeed({})).rejects.toMatchObject({ status: 0 });
+  });
+});
+
+describe('fetchArticle (matéria completa)', () => {
+  beforeEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('busca o detalhe com full_text, autor e base de republicação', async () => {
+    const detail = {
+      id: 'a1',
+      title: 'Vasco avança por Kaio César',
+      excerpt: 'Trecho.',
+      image_url: null,
+      published_at: '2026-12-09T12:26:19.000Z',
+      url: 'https://exemplo.com/a1',
+      source: { slug: 'vasco-noticias', name: 'Vasco Notícias' },
+      category: { slug: 'saf', name: 'SAF' },
+      full_text: 'Texto integral.',
+      original_author: 'Altair Alves',
+      republication_basis: 'excecao_art46',
+      republicado_integral: true,
+    };
+    const fetchMock = mockFetchJson(detail);
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await fetchArticle('a1');
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost:3000/articles/a1',
+      expect.objectContaining({ headers: { Accept: 'application/json' } }),
+    );
+    expect(res.full_text).toBe('Texto integral.');
+    expect(res.original_author).toBe('Altair Alves');
+    expect(res.republicado_integral).toBe(true);
   });
 });
