@@ -1188,9 +1188,11 @@ plano, como o POST /ingest; corpo opcional `{ edition_id, force }`;
 banco + uso da API no dia). CLI: `npm run bolao:sync [-- --force]`
 imprime o resumo JSON. Agendamento: 1x/dia de manhã (ex.: 09:00 BRT)
 por agendador externo — o arquivo `.github/workflows/bolao-sync.yml`
-está preparado no branch e precisa ser publicado MANUALMENTE pelo
-Marlon na interface web do GitHub (a API retorna 403 para workflows
-— o GitHub App não tem permissão Workflows); sem ele, a
+NÃO está no branch: a API retorna 403 para `.github/workflows/*`
+(o GitHub App "Meta Muse AI" não tem permissão Workflows), então o
+workflow precisa ser CRIADO MANUALMENTE pelo Marlon na interface web
+do GitHub (Actions → New workflow, colando o conteúdo completo da
+seção "Publicação manual do workflow" do corpo da PR da B2); sem ele, a
 sincronização não roda sozinha (ver docs/DEPLOY.md).
 
 Testes em `test/bolao-b2.test.ts` (16 testes: cliente — header,

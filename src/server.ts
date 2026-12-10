@@ -1720,10 +1720,11 @@ app.get('/api/bolao/ranking', handleBolaoRanking);
 // Em produção (Render Free, sem worker): um agendador externo chama
 // POST /bolao/admin/sync 1x/dia (de manhã, após a rodada anterior —
 // ex.: 09:00 BRT), no mesmo padrão do POST /ingest — ver
-// docs/DEPLOY.md. O arquivo .github/workflows/bolao-sync.yml está
-// preparado no branch e precisa ser publicado MANUALMENTE pelo
-// Marlon na interface web do GitHub (a API retorna 403 para
-// workflows — o GitHub App não tem permissão Workflows).
+// docs/DEPLOY.md. O arquivo .github/workflows/bolao-sync.yml NÃO está
+// no branch (a API retorna 403 para .github/workflows/* — o GitHub
+// App "Meta Muse AI" não tem permissão Workflows) e precisa ser
+// CRIADO MANUALMENTE pelo Marlon na interface web do GitHub
+// (Actions → New workflow, colando o YAML da PR da B2).
 // ---------------------------------------------------------------------------
 
 // Rodada em curso NESTE processo (atalho rápido; a segurança entre

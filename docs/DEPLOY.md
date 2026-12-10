@@ -136,11 +136,13 @@ Authorization: Bearer <INGEST_TOKEN>
   jogadores. Dia típico de rodada (6 jogos): ~13 requisições. Dia
   sem jogos: 1. Ao esgotar o teto, a rodada para com
   `budget_exhausted=true` e resumo parcial.
-- **Agendador:** o arquivo `.github/workflows/bolao-sync.yml` está
-  preparado no branch (cron diário 12:00 UTC = 09:00 BRT, secret
-  `INGEST_TOKEN`) e precisa ser publicado MANUALMENTE pelo Marlon na
-  interface web do GitHub (a API retorna 403 para workflows — o
-  GitHub App não tem permissão Workflows). Alternativa sem Actions:
+- **Agendador:** o arquivo `.github/workflows/bolao-sync.yml` NÃO está
+  no branch (a API retorna 403 para `.github/workflows/*` — o GitHub
+  App "Meta Muse AI" não tem permissão Workflows) e precisa ser CRIADO
+  MANUALMENTE pelo Marlon na interface web do GitHub (Actions → New
+  workflow, colando o conteúdo completo da seção "Publicação manual do
+  workflow" do corpo da PR da B2; cron diário 12:00 UTC = 09:00 BRT,
+  secret `INGEST_TOKEN`). Alternativa sem Actions:
   cron-job.org ou qualquer chamador HTTP com o mesmo POST.
 - **Manual/local:** `npm run bolao:sync [-- --force]` (requer
   `API_FOOTBALL_KEY` no ambiente) imprime o resumo JSON da rodada.
