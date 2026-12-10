@@ -82,6 +82,18 @@ class FakeFerjClientForB2 implements FerjClient {
     return { date: '2027-01-13', requests: this.calls };
   }
 
+  async fetchDay(year: number, month: number, day: number): Promise<FerjMonthPage> {
+    // Backfill F7: o fake da B2 não tem páginas por dia — retorna
+    // vazia (o sync em temporada buscaria os últimos 7 dias; fora
+    // dela, como nos testes da B2, nem chega a chamar).
+    void day;
+    this.calls += 1;
+    return {
+      year, month, matches: [], skippedBlocks: 0,
+      ignoredOtherCompetitions: 0, requestsUsed: 1,
+    };
+  }
+
   async fetchMonth(year: number, month: number): Promise<FerjMonthPage> {
     this.calls += 1;
     if (this.opts.fetchGate) await this.opts.fetchGate;

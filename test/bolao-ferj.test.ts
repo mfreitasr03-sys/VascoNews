@@ -20,19 +20,25 @@
 //   (g) guarda da competição: Série A aceita; B1/B2/A2/base/feminino
 //       recusados; override por trecho exato;
 //   (h) rodadas: janelas da Taça Guanabara; mata-mata vira 7, 8, 9...
-//       na ordem das datas; data longe de tudo vira null;
+//       na ordem das datas; data longe de tudo vira null; jogo de
+//       grupo remarcado para até 3 dias depois da última janela
+//       mantém a rodada 6 (F4) e não desloca o mata-mata;
 //   (i) cliente: URL da visão do mês + User-Agent do projeto;
 //       403 vira FerjError de bloqueio (sem retry); falha de rede
 //       vira FerjError status 0; uso contado (1 requisição);
+//   (x) cliente: URL da visão por dia (fetchDay) + dia inválido
+//       recusado antes de qualquer fetch;
 //   (j) kickoffIso: data+hora → ISO em -03:00; sem hora → null;
 //   (k) migration 014 aplica 2x: kickoff_at anulável, colunas
 //       kickoff_date/ferj_key/venue, índice UNIQUE por edição+chave;
 //   (l) sync com fake: semente cria os 6 jogos do Vasco (sem hora,
 //       com data da rodada) — e SÓ na edição Carioca 2027;
-//   (m) sync idempotente: 2ª rodada não duplica nada;
+//   (m) sync idempotente: 2ª rodada não duplica nada e não conta
+//       re-toque da semente como upsert (F5: 2ª rodada conta 0);
 //   (n) sync com a página de janeiro: preenche horas, registra o
 //       resultado (Boavista 1 x 2 Vasco, result_source='ferj') e
-//       cancela o adiado — sem duplicar a semente;
+//       cancela o adiado — sem duplicar a semente (re-toque da
+//       semente conta 0 — F5);
 //   (o) reconciliação de data: jogo publicado 1 dia depois da data
 //       da semente corrige a linha existente (sem duplicar);
 //   (p) semente NÃO dispara para outra edição; página vazia completa
@@ -55,6 +61,9 @@
 //   (v) sync: 0 blocos em temporada (jan–mar) falha alto; 0 blocos
 //       fora da temporada completa ok; blocos só-ignorados em
 //       temporada completam ok.
+//   (w) F7 — backfill por dia: resultado fora da página 1 do mês é
+//       recuperado pela visão do dia (7 dias anteriores a hoje, em
+//       temporada); falha num dia isolado não derruba a rodada.
 //
 // Nenhum teste aqui faz rede real: o cliente é stubado (fetch
 // injetado) ou substituído por fake via setBolaoFerjSyncClient. As
@@ -120,11 +129,16 @@ const REAL_DIA_2026_12_05_HTML = () => loadFixture('ferj-real-dia-2026-12-05.htm
 /** Fake do cliente da FERJ: serve páginas HTML (parse real) e conta chamadas. */
 class FakeFerjClient implements FerjClient {
   calls: Array<{ year: number; month: number }> = [];
+  dayCalls: Array<{ year: number; month: number; day: number }> = [];
   used = 0;
   constructor(
     private opts: {
       /** HTML por mês ('AAAA-M'). Mês sem entrada = página vazia. */
       pages?: Record<string, string>;
+      /** HTML por dia ('AAAA-M-D'). Dia sem entrada = página vazia. */
+      dayPages?: Record<string, string>;
+      /** Dias ('AAAA-M-D') em que fetchDay falha (backfill F7). */
+      dayFails?: Record<string, string>;
       /** Quando setado, fetchMonth aguarda este deferred (teste do 409). */
       fetchGate?: Promise<void>;
     } = {},
@@ -139,6 +153,24 @@ class FakeFerjClient implements FerjClient {
     this.used += 1;
     if (this.opts.fetchGate) await this.opts.fetchGate;
     const html = this.opts.pages?.[`${year}-${month}`];
+    if (!html) {
+      return {
+        year, month, matches: [], skippedBlocks: 0,
+        ignoredOtherCompetitions: 0, requestsUsed: 1,
+      };
+    }
+    const parsed = parseFerjMatchesPage(html, { year, month });
+    return { ...parsed, requestsUsed: 1 };
+  }
+
+  async fetchDay(year: number, month: number, day: number): Promise<FerjMonthPage> {
+    this.dayCalls.push({ year, month, day });
+    this.used += 1;
+    const key = `${year}-${month}-${day}`;
+    if (this.opts.dayFails?.[key]) {
+      throw new FerjError(0, this.opts.dayFails[key]);
+    }
+    const html = this.opts.dayPages?.[key];
     if (!html) {
       return {
         year, month, matches: [], skippedBlocks: 0,
@@ -276,13 +308,24 @@ describe('bolão B2.1 — parser FERJ (sem rede)', () => {
     expect(roundForDate('2027-02-06')).toBe(6);
     expect(roundForDate('2027-01-15')).toBe(1); // remarcado, até 3 dias da janela
     expect(roundForDate('2026-12-05')).toBeNull(); // longe de tudo
+    // F4: jogo de grupo remarcado para depois do fim da última janela
+    // (08–10/02) mantém a rodada 6 — não vira mata-mata 7+.
+    expect(roundForDate('2027-02-08')).toBe(6);
+    expect(roundForDate('2027-02-10')).toBe(6);
+    // 4 dias depois do fim da janela: já é mata-mata.
+    expect(roundForDate('2027-02-11')).toBe(7);
+    expect(roundForDate('2027-02-21', ['2027-02-21', '2027-03-07'])).toBe(7);
     const matches = [
       { date: '2027-03-07', homeTeam: 'A', awayTeam: 'B' },
       { date: '2027-02-27', homeTeam: 'C', awayTeam: 'D' },
       { date: '2027-01-13', homeTeam: 'Vasco da Gama', awayTeam: 'Madureira' },
+      // F4: remarcado da rodada 6 para 08/02 — mantém 6 e não desloca
+      // o mata-mata (27/02 segue 7, 07/03 segue 8).
+      { date: '2027-02-08', homeTeam: 'E', awayTeam: 'F' },
     ] as unknown as FerjMatch[];
     const rounds = assignFerjRounds(matches);
     expect(rounds.get(buildFerjKey('2027-01-13', 'Vasco da Gama', 'Madureira'))).toBe(1);
+    expect(rounds.get(buildFerjKey('2027-02-08', 'E', 'F'))).toBe(6);
     expect(rounds.get(buildFerjKey('2027-02-27', 'C', 'D'))).toBe(7);
     expect(rounds.get(buildFerjKey('2027-03-07', 'A', 'B'))).toBe(8);
   });
@@ -449,6 +492,31 @@ describe('bolão B2.1 — cliente FERJ (sem rede)', () => {
     const client = createFerjClient({ fetchFn: fetchStub });
     await expect(client.fetchMonth(2027, 13)).rejects.toBeInstanceOf(FerjError);
     expect(calls).toBe(0);
+  });
+
+  it('(x) fetchDay: URL da visão por dia + dia inválido recusado antes do fetch', async () => {
+    resetFerjUsageForTests();
+    const seen: string[] = [];
+    const fetchStub: FerjFetchFn = async (url) => {
+      seen.push(url);
+      return { ok: true, status: 200, text: async () => DAY_2026_12_10_HTML() };
+    };
+    const client = createFerjClient({ fetchFn: fetchStub });
+    const page = await client.fetchDay(2026, 12, 10);
+    expect(seen).toEqual([
+      'https://www.fferj.com.br/partidas?visao=dia&dia=10&mes=12&ano=2026&genero=MASCULINO',
+    ]);
+    // Dia 10/12/2026 real: 1 agendado (base SUB-16) — ignorado, não perdido.
+    expect(page.matches).toEqual([]);
+    expect(page.skippedBlocks).toBe(0);
+    expect(page.ignoredOtherCompetitions).toBe(1);
+    expect(page.requestsUsed).toBe(1);
+    expect(getFerjUsage().requests).toBe(1);
+    // Dia inválido (30/02) e mês inválido: recusados sem fetch.
+    await expect(client.fetchDay(2027, 2, 30)).rejects.toBeInstanceOf(FerjError);
+    await expect(client.fetchDay(2027, 13, 1)).rejects.toBeInstanceOf(FerjError);
+    expect(seen.length).toBe(1);
+    resetFerjUsageForTests();
   });
 });
 
@@ -645,7 +713,9 @@ describe.skipIf(!dbAvailable)('bolão B2.1 — migration + sync + HTTP (Postgres
       today: '2026-12-10',
     });
     expectSyncOk(second);
-    expect(second.matches_upserted).toBe(6);
+    // F5: a 2ª rodada não muda nada na semente (já existe, rodada e
+    // estádio iguais) — re-toque sem mudança NÃO conta como upsert.
+    expect(second.matches_upserted).toBe(0);
     const counts = await pool.query<{ n: string }>(
       `SELECT COUNT(*) AS n FROM bolao_matches m
         JOIN bolao_editions e ON e.id = m.edition_id
@@ -665,11 +735,12 @@ describe.skipIf(!dbAvailable)('bolão B2.1 — migration + sync + HTTP (Postgres
     });
     expectSyncOk(summary);
     expect(summary.fixtures_fetched).toBe(5);
-    // 6 da semente + 5 da página (os 4 do Vasco atualizam a semente;
-    // Botafogo x Nova Iguaçu é novo).
-    expect(summary.matches_upserted).toBe(11);
+    // 0 da semente (re-toque não conta — F5) + 5 da página (os 4 do
+    // Vasco atualizam a semente; Botafogo x Nova Iguaçu é novo).
+    expect(summary.matches_upserted).toBe(5);
     expect(summary.results_recorded).toBe(1);
-    expect(summary.requests_used).toBe(1);
+    // 1 mês + 7 dias (backfill F7 — hoje 12/01, em temporada).
+    expect(summary.requests_used).toBe(8);
 
     const edition = await pool.query<{ id: string }>(
       'SELECT id FROM bolao_editions WHERE name = $1 AND season = $2',
@@ -851,6 +922,93 @@ describe.skipIf(!dbAvailable)('bolão B2.1 — migration + sync + HTTP (Postgres
       today: '2026-12-10',
     });
     expectSyncOk(outOfSeason);
+  });
+
+  it('(w) F7 — backfill por dia: resultado fora da página 1 do mês é recuperado', async () => {
+    // Hoje 20/01/2027: a visão do mês (página 1) só traz o jogo de
+    // hoje (Vasco x Botafogo, agendado) — o resultado de 13/01
+    // (Vasco 2x1 Madureira) já caiu da página 1. Sem o backfill por
+    // dia, esse resultado seria perdido; com ele, a visão do dia
+    // 13/01 o recupera (o teste (o) tinha movido esse jogo para
+    // 14/01 — a reconciliação ±2 dias acerta a linha de volta).
+    const monthHtml = `<html><body><h3>QUARTA-FEIRA, 20 DE JANEIRO</h3><div>
+      <div>21:30</div>
+      <div>ESTADUAL · PROFISSIONAL · SÉRIE A</div>
+      <div>Vasco da Gama S.A.F</div>
+      <div>xSem placar</div>
+      <div>Botafogo F.R</div>
+      <div>SÃO JANUÁRIO</div></div></body></html>`;
+    const day13Html = `<html><body><h3>QUARTA-FEIRA, 13 DE JANEIRO</h3><div>
+      <div>21:00ENCERRADO</div>
+      <div>ESTADUAL · PROFISSIONAL · SÉRIE A</div>
+      <div>Vasco da Gama S.A.F</div>
+      <div>2x a 1</div>
+      <div>Madureira Esporte Clube</div>
+      <div>SÃO JANUÁRIO</div></div></body></html>`;
+    const fake = new FakeFerjClient({
+      pages: { '2027-1': monthHtml },
+      dayPages: { '2027-1-13': day13Html },
+    });
+    const summary = await syncBolaoFerj(pool, {
+      client: fake,
+      editionName: SEED_EDITION_NAME,
+      seasonLabel: SEED_EDITION_SEASON,
+      today: '2027-01-20',
+    });
+    expectSyncOk(summary);
+    // 1 do mês + 1 do dia 13 (deduplicados pela chave).
+    expect(summary.fixtures_fetched).toBe(2);
+    // 0 da semente (re-toque não conta — F5) + 2 da página.
+    expect(summary.matches_upserted).toBe(2);
+    expect(summary.results_recorded).toBe(1);
+    // 1 mês + 7 dias (13–19/01).
+    expect(summary.requests_used).toBe(8);
+    expect(fake.dayCalls.map((c) => c.day)).toEqual([13, 14, 15, 16, 17, 18, 19]);
+
+    const edition = await pool.query<{ id: string }>(
+      'SELECT id FROM bolao_editions WHERE name = $1 AND season = $2',
+      [SEED_EDITION_NAME, SEED_EDITION_SEASON],
+    );
+    const vascoMad = await pool.query<{
+      status: string;
+      home_score: number | null;
+      away_score: number | null;
+      result_source: string | null;
+      kickoff_date: string | Date;
+    }>(
+      `SELECT status, home_score, away_score, result_source, kickoff_date
+         FROM bolao_matches WHERE edition_id = $1
+           AND home_team ILIKE '%Vasco%' AND away_team ILIKE '%Madureira%'`,
+      [edition.rows[0].id],
+    );
+    expect(vascoMad.rows.length).toBe(1);
+    const rowDate =
+      vascoMad.rows[0].kickoff_date instanceof Date
+        ? vascoMad.rows[0].kickoff_date.toISOString().slice(0, 10)
+        : vascoMad.rows[0].kickoff_date;
+    expect(rowDate).toBe('2027-01-13');
+    expect(vascoMad.rows[0]).toMatchObject({
+      status: 'finished', home_score: 2, away_score: 1, result_source: 'ferj',
+    });
+
+    // Falha num dia isolado NÃO derruba a rodada: o dia 15/01 falha,
+    // o mês e os outros dias seguem — e o resultado de 13/01, já
+    // registrado, não re-registra sem force.
+    const failing = new FakeFerjClient({
+      pages: { '2027-1': monthHtml },
+      dayPages: { '2027-1-13': day13Html },
+      dayFails: { '2027-1-15': 'FERJ respondeu HTTP 500 em /partidas' },
+    });
+    const second = await syncBolaoFerj(pool, {
+      client: failing,
+      editionName: SEED_EDITION_NAME,
+      seasonLabel: SEED_EDITION_SEASON,
+      today: '2027-01-20',
+    });
+    expectSyncOk(second);
+    expect(second.fixtures_fetched).toBe(2);
+    expect(second.results_recorded).toBe(0);
+    expect(failing.dayCalls.length).toBe(7);
   });
 
   it('(r) HTTP: 503/401/202/409 + status com resumo FERJ e ferj_usage_today', async () => {
