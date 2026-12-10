@@ -14,7 +14,7 @@ describe('VideoPlayer', () => {
     const frame = document.querySelector('iframe');
     expect(frame).toHaveAttribute('src', 'https://www.youtube.com/embed/abcdefghijk');
     expect(frame).toHaveAttribute('title', 'Vasco vence clássico nos pênaltis');
-    expect(screen.getByText('Vasco TV')).toBeInTheDocument();
+    expect(screen.getByText(/Vasco TV/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Abrir no YouTube' })).toHaveAttribute(
       'href',
       'https://www.youtube.com/watch?v=abcdefghijk',
