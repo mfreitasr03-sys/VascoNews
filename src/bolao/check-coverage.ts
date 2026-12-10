@@ -1,10 +1,10 @@
 // bolao/check-coverage.ts — confirmação AO VIVO da cobertura da
 // API-Football para o Bolão (etapa B2, decisão D2 de Marlon).
 //
-// Sem cobertura confiável de (a) Campeonato Carioca e (b) autores de
-// gol, não há apuração do bônus de 5 pontos (D3). Esta confirmação
-// DEVE ser feita com a chave ligada, antes da primeira sincronização
-// real — e repetida se a liga/temporada mudar.
+// Sem cobertura confiável do Campeonato Carioca (liga + jogos +
+// resultados), a sincronização não tem o que carregar. Esta
+// confirmação DEVE ser feita com a chave ligada, antes da primeira
+// sincronização real — e repetida se a liga/temporada mudar.
 //
 // Como rodar (a chave NUNCA vai no comando nem no chat; ela já está
 // como env API_FOOTBALL_KEY no Render ou no ambiente local):
@@ -14,17 +14,15 @@
 // código 2 — a confirmação fica registrada como PENDENTE em
 // docs/DECISOES.md (B2) até alguém com a chave rodá-la.
 //
-// O que o script verifica (5 requisições no total, do teto de 100/dia):
+// O que o script verifica (2 requisições no total, do teto de 100/dia):
 //   1. GET /leagues?search=Carioca&season=2027 — a liga existe? qual
-//      o id? a temporada 2027 tem cobertura de events e lineups?
+//      o id? a temporada 2027 consta nas seasons da liga?
 //   2. GET /fixtures?league=<id>&season=2027 — quantos jogos? a
 //      estreia Vasco x Madureira em 13/01/2027 está na lista?
-//   3. GET /fixtures?league=<id>&season=2026 — pega um jogo
-//      ENCERRADO (FT) da temporada anterior para provar eventos.
-//   4. GET /fixtures/events?fixture=<id> — há eventos type=Goal
-//      com player.name preenchido? (é o dado do bônus de goleador)
-//   5. GET /fixtures/lineups?fixture=<id> — há escalação + reservas
-//      dos dois times? (é a lista de jogadores do palpite, B3)
+//
+// Retirada do autor do gol (decisão de Marlon, 2026-12-09 ~21:41
+// -03): a B2 NÃO verifica cobertura de eventos de gol nem de
+// escalações — o sync carrega jogos + resultado oficial apenas.
 //
 // Saída: JSON com os checks + veredito `coverage_ok`. O veredito é
 // `true` só quando TODOS os checks passam. O resultado deve ser
@@ -95,13 +93,10 @@ export async function checkApiFootballCoverage(
       : `nenhuma liga 'Carioca' do Brasil encontrada na busca (retorno: ${leagues.length} ligas)`,
   });
   checks.push({
-    name: 'season_coverage_events_lineups',
-    ok:
-      seasonCoverage !== undefined &&
-      seasonCoverage.coverage.fixtures.events === true &&
-      seasonCoverage.coverage.fixtures.lineups === true,
+    name: 'season_present',
+    ok: seasonCoverage !== undefined,
     detail: seasonCoverage
-      ? `temporada ${season}: events=${seasonCoverage.coverage.fixtures.events}, lineups=${seasonCoverage.coverage.fixtures.lineups}, current=${seasonCoverage.current}`
+      ? `temporada ${season} consta nas seasons da liga (${seasonCoverage.start} a ${seasonCoverage.end}, current=${seasonCoverage.current})`
       : `temporada ${season} nao consta nas seasons da liga`,
   });
   if (found && leagueId !== leagueIdConfigured) {
@@ -140,45 +135,6 @@ export async function checkApiFootballCoverage(
       ? 'Vasco x Madureira em 13/01/2027 presente na lista de jogos'
       : 'Vasco x Madureira em 13/01/2027 NAO encontrado na lista de jogos',
   });
-
-  // 3–5 — autores de gol + escalações, provados num jogo encerrado
-  // da temporada anterior (a de 2027 ainda não começou).
-  let goalsWithPlayer = 0;
-  let lineupPlayers = 0;
-  let finishedFixtureId: number | null = null;
-  if (leagueId !== null) {
-    const past = await client.getFixtures(leagueId, season - 1);
-    const finished = past.find((f) => f.fixture.status.short === 'FT');
-    finishedFixtureId = finished?.fixture.id ?? null;
-    checks.push({
-      name: 'finished_fixture_for_events_probe',
-      ok: finishedFixtureId !== null,
-      detail: finishedFixtureId !== null
-        ? `jogo encerrado para prova de eventos: fixture ${finishedFixtureId} (${finished?.teams.home.name} x ${finished?.teams.away.name})`
-        : `nenhum jogo FT encontrado na temporada ${season - 1} para provar eventos`,
-    });
-    if (finishedFixtureId !== null) {
-      const events = await client.getFixtureEvents(finishedFixtureId);
-      goalsWithPlayer = events.filter(
-        (e) => e.type === 'Goal' && (e.player?.name ?? '').trim().length > 0,
-      ).length;
-      checks.push({
-        name: 'goal_events_with_scorer',
-        ok: goalsWithPlayer > 0,
-        detail: `${events.length} eventos no jogo ${finishedFixtureId}, dos quais ${goalsWithPlayer} gols com autor preenchido (player.name)`,
-      });
-      const lineups = await client.getFixtureLineups(finishedFixtureId);
-      lineupPlayers = lineups.reduce(
-        (acc, l) => acc + l.startXI.length + l.substitutes.length,
-        0,
-      );
-      checks.push({
-        name: 'lineups_with_players',
-        ok: lineupPlayers > 0 && lineups.length >= 2,
-        detail: `${lineups.length} escalacoes, ${lineupPlayers} jogadores (titulares + reservas) no jogo ${finishedFixtureId}`,
-      });
-    }
-  }
 
   const coverageOk = checks.every((c) => c.ok);
   return {

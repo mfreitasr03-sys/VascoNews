@@ -28,22 +28,21 @@
 --     idempotência da sincronização dentro da edição (o mesmo jogo
 --     nunca é inserido duas vezes na mesma edição). result_synced_at
 --     marca quando o resultado oficial foi registrado (NULL = jogo sem
---     resultado sincronizado; a sincronização só busca eventos dos
---     jogos sem ele, salvo `force`).
--- (c) bolao_match_players.goals_scored: gols do jogador NAQUELE
---     jogo (0 por padrão), preenchido a partir dos eventos
---     type=Goal da API — é o que a B4 usa para o bônus de goleador
---     (5 pontos, D3). Gols contra NÃO contam (detail 'Own Goal'
---     excluído); pênalti convertido CONTA (detail 'Penalty').
---     O jogador que marca aparece em bolao_match_players mesmo que
---     não estivesse na escalação carregada (upsert por evento).
+--     resultado sincronizado; a sincronização só re-aplica o resultado
+--     dos jogos sem ele, salvo `force`).
+--
+-- Revisão (decisão de Marlon, 2026-12-09 ~21:41 -03 — retirada do
+-- autor do gol): a alínea (c) original desta migration, que adicionava
+-- bolao_match_players.goals_scored a partir dos eventos Goal da API,
+-- foi REMOVIDA antes do merge. A B2 carrega jogos + resultado oficial
+-- apenas; a tabela bolao_match_players (B0, já mergeada) fica sem uso
+-- por enquanto (reservada) — ver docs/DECISOES.md (B2).
 --
 -- Orçamento de requisições (plano gratuito, 100/dia): a rodada
 -- diária usa 1 requisição para a lista de jogos (fixtures?league&
--- season) + 1 por jogo encerrado sem resultado sincronizado
--- (events) + 1 por jogo próximo (≤7 dias) sem jogadores carregados
--- (lineups). Dia típico de rodada (6 jogos): ~13 requisições.
--- Dia sem jogos: 1. Sem polling, sem placar ao vivo — ver
+-- season), que já traz o placar oficial dos encerrados — sem
+-- requisição extra por jogo. Dia típico de rodada (6 jogos): 1
+-- requisição. Dia sem jogos: 1. Sem polling, sem placar ao vivo — ver
 -- src/bolao/sync.ts e docs/DECISOES.md (B2).
 
 -- ---------------------------------------------------------------------------
@@ -76,22 +75,3 @@ DROP INDEX IF EXISTS idx_bolao_matches_api_fixture_id;
 
 COMMENT ON COLUMN bolao_matches.api_fixture_id IS 'Bolao B2: id do jogo (fixture) na API-Football. UNIQUE por (edition_id, api_fixture_id): chave de idempotencia da sincronizacao dentro da edicao.';
 COMMENT ON COLUMN bolao_matches.result_synced_at IS 'Bolao B2: quando o resultado oficial foi registrado a partir da API-Football (NULL = sem resultado sincronizado).';
-
--- ---------------------------------------------------------------------------
--- (c) bolao_match_players: gols do jogador naquele jogo
--- ---------------------------------------------------------------------------
-ALTER TABLE bolao_match_players ADD COLUMN IF NOT EXISTS goals_scored INT NOT NULL DEFAULT 0;
-
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
-     WHERE c.conname = 'bolao_match_players_goals_scored_chk'
-       AND t.relname = 'bolao_match_players'
-  ) THEN
-    ALTER TABLE bolao_match_players ADD CONSTRAINT bolao_match_players_goals_scored_chk
-      CHECK (goals_scored >= 0);
-  END IF;
-END $$;
-
-COMMENT ON COLUMN bolao_match_players.goals_scored IS 'Bolao B2: gols do jogador NAQUELE jogo (0 por padrao), a partir dos eventos Goal da API-Football. Gol contra nao conta; penalti convertido conta. A B4 usa para o bonus de goleador (5 pts, D3).';

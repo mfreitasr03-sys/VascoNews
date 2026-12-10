@@ -70,8 +70,6 @@ Backend (API e worker) — ver `.env.example`:
 - `BOLAO_API_FOOTBALL_LEAGUE_ID=74`, `BOLAO_API_FOOTBALL_SEASON=2027`
   (opcionais; padrões do Carioca 2027 — confirmar o id da liga ao vivo
   antes da 1ª sincronização real: `npm run bolao:check-coverage`).
-- `BOLAO_PLAYERS_WINDOW_DAYS=7` (opcional; janela para carregar
-  jogadores dos jogos próximos).
 - `DATA_RETENTION_DAYS=30` (opcional; retenção de artigos antigos — ver
   seção abaixo)
 
@@ -131,10 +129,9 @@ Authorization: Bearer <INGEST_TOKEN>
 - **Sem `API_FOOTBALL_KEY` configurada → a rodada termina com erro
   explícito** (`last_run.error = "api-football nao configurada..."`)
   sem escrever nada. A chave vai SÓ como env no Render.
-- **Orçamento:** 1 requisição para a lista de jogos + 1 por jogo
-  encerrado sem resultado + 1 por jogo próximo (≤7 dias) sem
-  jogadores. Dia típico de rodada (6 jogos): ~13 requisições. Dia
-  sem jogos: 1. Ao esgotar o teto, a rodada para com
+- **Orçamento:** 1 requisição por rodada (só a lista de jogos, que já
+  traz o placar oficial dos encerrados). Dia de rodada (6 jogos): 1.
+  Dia sem jogos: 1. Ao esgotar o teto, a rodada para com
   `budget_exhausted=true` e resumo parcial.
 - **Agendador:** o arquivo `.github/workflows/bolao-sync.yml` NÃO está
   no branch (a API retorna 403 para `.github/workflows/*` — o GitHub
@@ -147,11 +144,10 @@ Authorization: Bearer <INGEST_TOKEN>
 - **Manual/local:** `npm run bolao:sync [-- --force]` (requer
   `API_FOOTBALL_KEY` no ambiente) imprime o resumo JSON da rodada.
 - **Antes da 1ª sincronização real:** confirmar a cobertura ao vivo
-  com a chave ligada — `npm run bolao:check-coverage` (5 requisições:
-  liga Carioca + jogos 2027 + estreia Vasco x Madureira 13/01 +
-  eventos com autor + lineups, provados num jogo FT de 2026). Sem a
-  chave, o script sai com código 2 e a confirmação fica PENDENTE
-  (ver docs/DECISOES.md, B2).
+  com a chave ligada — `npm run bolao:check-coverage` (2 requisições:
+  liga Carioca + jogos 2027 com a estreia Vasco x Madureira 13/01).
+  Sem a chave, o script sai com código 2 e a confirmação fica
+  PENDENTE (ver docs/DECISOES.md, B2).
 
 ## Retenção de dados — DATA_RETENTION_DAYS (Etapa 3.5)
 

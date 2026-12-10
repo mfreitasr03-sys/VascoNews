@@ -13,26 +13,23 @@
 //       contagem autoritativa de uso;
 //   (e) rodadas: "Taça Guanabara - N" → N; mata-mata sem número
 //       ("Semi-finals", "Final") → max+1, +2... na ordem do apito;
-//   (f) gols: normal e pênalti contam; gol contra NÃO conta; cartão
-//       não é gol; evento de time desconhecido é ignorado;
 //   (g) check-coverage: com fake, veredito ok (liga + jogos 2027 +
-//       estreia + eventos com autor + lineups); sem liga, não-ok;
+//       estreia) em 2 requisições; sem liga, não-ok;
 //   (h) sem chave, createApiFootballClient lança ApiFootballNotConfigured;
-//   (i) migration 013 aplica 2x e cria colunas + índice UNIQUE +
-//       CHECK de goals_scored (com retry em deadlock de DDL — ver
-//       applySqlWithRetry: arquivos de teste aplicam as migrations
-//       em paralelo e duas sessões de DDL travam por ordem de locks);
-//   (j) sync com fake: preenche edição, jogos, resultado oficial
-//       (Vasco 2 x 1 Madureira), autores dos gols e jogadores do jogo
-//       próximo — e NÃO carrega jogadores do jogo fora da janela;
-//   (k) sync idempotente: 2ª rodada não re-busca eventos/lineups e
-//       não duplica nada;
-//   (l) force: re-busca eventos sem dobrar os gols;
+//   (i) migration 013 aplica 2x e cria colunas + índice UNIQUE — e NÃO
+//       cria `goals_scored` nem seu CHECK (retirada do autor do gol);
+//   (j) sync com fake: preenche edição, jogos e resultado oficial
+//       (Vasco 2 x 1 Madureira) — e NÃO escreve em
+//       bolao_match_players (sem autores de gol, sem jogadores);
+//   (k) sync idempotente: 2ª rodada não re-registra resultados nem
+//       duplica nada (só a lista de jogos é buscada de novo);
+//   (l) force: re-aplica o resultado sem duplicar;
 //   (m) liga errada (nome sem "Carioca") → sincronização recusada,
 //       sem escrever jogos e sem criar a edição (a guarda roda
 //       antes de qualquer escrita);
 //   (n) teto esgotado no meio da rodada → para com
-//       budget_exhausted=true e resumo parcial;
+//       budget_exhausted=true e resumo parcial (e com teto 1 a
+//       rodada completa, porque usa só 1 requisição);
 //   (o) HTTP: POST /bolao/admin/sync 503 sem INGEST_TOKEN, 401 com
 //       token errado, 202 + status com resumo (fake), 409 com rodada
 //       em curso; sem API_FOOTBALL_KEY, o last_run registra o erro
@@ -54,10 +51,8 @@ import {
   ApiFootballNotConfigured,
   resetApiFootballUsageForTests,
   type ApiFootballClient,
-  type ApiFootballEvent,
   type ApiFootballFixture,
   type ApiFootballLeagueSearchResult,
-  type ApiFootballLineup,
   type ApiFootballUsage,
   type FetchFn,
 } from '../src/bolao/api-football.js';
@@ -66,7 +61,6 @@ import {
   setBolaoSyncClient,
   parseRoundNumber,
   assignRounds,
-  countGoalEvents,
 } from '../src/bolao/sync.js';
 import { checkApiFootballCoverage } from '../src/bolao/check-coverage.js';
 
@@ -89,16 +83,12 @@ function loadEnvelope<T>(file: string): T {
 
 const FIXTURES_2027 = () => loadEnvelope<ApiFootballFixture[]>('api-football-fixtures-2027.json');
 const FIXTURES_2026 = () => loadEnvelope<ApiFootballFixture[]>('api-football-fixtures-2026.json');
-const EVENTS_100001 = () => loadEnvelope<ApiFootballEvent[]>('api-football-events-100001.json');
-const EVENTS_99001 = () => loadEnvelope<ApiFootballEvent[]>('api-football-events-99001.json');
-const LINEUPS_100002 = () => loadEnvelope<ApiFootballLineup[]>('api-football-lineups-100002.json');
-const LINEUPS_99001 = () => loadEnvelope<ApiFootballLineup[]>('api-football-lineups-99001.json');
 const LEAGUES_CARIOCA = () =>
   loadEnvelope<ApiFootballLeagueSearchResult[]>('api-football-leagues-carioca.json');
 
 /** Fake do cliente da API-Football: serve os fixtures e conta chamadas. */
 class FakeApiFootballClient implements ApiFootballClient {
-  calls = { fixtures: 0, events: 0, lineups: 0, leagues: 0 };
+  calls = { fixtures: 0, leagues: 0 };
   used = 0;
   constructor(
     private opts: {
@@ -140,22 +130,6 @@ class FakeApiFootballClient implements ApiFootballClient {
       : (this.opts.fixtures2026 ?? FIXTURES_2026());
     if (!this.opts.wrongLeague) return list;
     return list.map((f) => ({ ...f, league: { ...f.league, id: leagueId, name: 'Paulista - 1', season } }));
-  }
-
-  async getFixtureEvents(fixtureId: number): Promise<ApiFootballEvent[]> {
-    this.charge();
-    this.calls.events += 1;
-    if (fixtureId === 100001) return EVENTS_100001();
-    if (fixtureId === 99001) return EVENTS_99001();
-    return [];
-  }
-
-  async getFixtureLineups(fixtureId: number): Promise<ApiFootballLineup[]> {
-    this.charge();
-    this.calls.lineups += 1;
-    if (fixtureId === 100002) return LINEUPS_100002();
-    if (fixtureId === 99001) return LINEUPS_99001();
-    return [];
   }
 
   async searchLeagues(): Promise<ApiFootballLeagueSearchResult[]> {
@@ -299,33 +273,19 @@ describe('bolão B2 — parsing puro (sem banco)', () => {
     expect(rounds.get(4)).toBe(2);
     expect(rounds.get(2)).toBe(3);
   });
-
-  it('(f) gols: normal e pênalti contam; gol contra não; cartão não é gol', () => {
-    const events = EVENTS_100001();
-    const counted = countGoalEvents(events, 'Vasco da Gama', 'Madureira');
-    expect([...counted.values()].sort((a, b) => a.playerName.localeCompare(b.playerName))).toEqual([
-      { playerName: 'Luiz Paulo', team: 'away', goals: 1 },
-      { playerName: 'Pablo Vegetti', team: 'home', goals: 1 },
-      { playerName: 'Philippe Coutinho', team: 'home', goals: 1 },
-    ]);
-    // Gol contra (João Victor) e evento de time desconhecido (Fantasma) fora.
-    expect([...counted.values()].some((c) => c.playerName === 'Joao Victor')).toBe(false);
-    expect([...counted.values()].some((c) => c.playerName === 'Fantasma')).toBe(false);
-  });
 });
 
 describe('bolão B2 — check-coverage com fake (sem rede)', () => {
-  it('(g) veredito ok quando liga + jogos 2027 + estreia + eventos + lineups existem', async () => {
+  it('(g) veredito ok quando liga + jogos 2027 + estreia existem (2 requisições)', async () => {
     const fake = new FakeApiFootballClient();
     const report = await checkApiFootballCoverage(fake, { leagueId: 74, season: 2027 });
     expect(report.coverage_ok).toBe(true);
     expect(report.league_id_found).toBe(74);
     expect(report.league_name).toBe('Carioca - 1');
-    expect(report.requests_used).toBe(5);
+    expect(report.requests_used).toBe(2);
     expect(report.checks.every((c) => c.ok)).toBe(true);
     expect(report.checks.find((c) => c.name === 'premiere_vasco_madureira_2027_01_13')?.ok).toBe(true);
-    expect(report.checks.find((c) => c.name === 'goal_events_with_scorer')?.ok).toBe(true);
-    expect(report.checks.find((c) => c.name === 'lineups_with_players')?.ok).toBe(true);
+    expect(report.checks.find((c) => c.name === 'season_present')?.ok).toBe(true);
   });
 
   it('(g) sem liga encontrada, o veredito é não-ok', async () => {
@@ -389,7 +349,6 @@ async function applySqlWithRetry(pool: pg.Pool, sql: string): Promise<void> {
 
 const EDITION_NAME = 'BOLAO-B2-TESTE Carioca';
 const EDITION_SEASON = '2099';
-const NOW = new Date('2027-01-13T12:00:00.000Z');
 
 function syncOpts(fake: FakeApiFootballClient, extra: Record<string, unknown> = {}) {
   return {
@@ -398,8 +357,6 @@ function syncOpts(fake: FakeApiFootballClient, extra: Record<string, unknown> = 
     seasonLabel: EDITION_SEASON,
     leagueId: 74,
     season: 2027,
-    playersWindowDays: 7,
-    now: NOW,
     ...extra,
   };
 }
@@ -430,7 +387,7 @@ describe.skipIf(!dbAvailable)('bolão B2 — sync + HTTP (Postgres real)', () =>
     await pool.end();
   });
 
-  it('(i) migration 013 aplica 2x e cria colunas + índice UNIQUE + CHECK', async () => {
+  it('(i) migration 013 aplica 2x, cria colunas + índice UNIQUE e NÃO cria goals_scored', async () => {
     const sql = readFileSync(
       path.resolve(process.cwd(), 'db', 'migrations', '013_bolao_api_football.sql'),
       'utf8',
@@ -444,10 +401,12 @@ describe.skipIf(!dbAvailable)('bolão B2 — sync + HTTP (Postgres real)', () =>
                               'result_synced_at', 'goals_scored')
         ORDER BY table_name, column_name`,
     );
+    // goals_scored NÃO existe: a retirada do autor do gol removeu a
+    // alínea (c) da migration 013 (a coluna só existiria se a 013 a
+    // tivesse criado — a B0 não a cria).
     expect(cols.rows).toEqual([
       { table_name: 'bolao_editions', column_name: 'api_league_id' },
       { table_name: 'bolao_editions', column_name: 'api_season' },
-      { table_name: 'bolao_match_players', column_name: 'goals_scored' },
       { table_name: 'bolao_matches', column_name: 'api_fixture_id' },
       { table_name: 'bolao_matches', column_name: 'result_synced_at' },
     ]);
@@ -462,10 +421,10 @@ describe.skipIf(!dbAvailable)('bolão B2 — sync + HTTP (Postgres real)', () =>
         WHERE c.conname = 'bolao_match_players_goals_scored_chk'
           AND t.relname = 'bolao_match_players'`,
     );
-    expect(Number(chk.rows[0].n)).toBe(1);
+    expect(Number(chk.rows[0].n)).toBe(0);
   });
 
-  it('(j) sync preenche edição, jogos, resultado, goleadores e jogadores próximos', async () => {
+  it('(j) sync preenche edição, jogos e resultado — sem escrever em bolao_match_players', async () => {
     const fake = new FakeApiFootballClient();
     const summary = await syncBolaoEdition(pool, syncOpts(fake));
     expectSyncOk(summary);
@@ -473,10 +432,10 @@ describe.skipIf(!dbAvailable)('bolão B2 — sync + HTTP (Postgres real)', () =>
     expect(summary.fixtures_fetched).toBe(3);
     expect(summary.matches_upserted).toBe(3);
     expect(summary.results_recorded).toBe(1);
-    expect(summary.scorers_recorded).toBe(3);
-    expect(summary.players_added).toBe(32);
-    // 1 (fixtures) + 1 (events) + 1 (lineups) = 3 requisições.
-    expect(summary.requests_used).toBe(3);
+    // 1 requisição no total (só a lista de jogos): o placar oficial
+    // já vem nela — sem eventos de gol, sem escalações.
+    expect(summary.requests_used).toBe(1);
+    expect(fake.calls.fixtures).toBe(1);
 
     const edition = await pool.query<{ id: string; api_league_id: number; api_season: number }>(
       'SELECT id, api_league_id, api_season FROM bolao_editions WHERE name = $1 AND season = $2',
@@ -518,42 +477,18 @@ describe.skipIf(!dbAvailable)('bolão B2 — sync + HTTP (Postgres real)', () =>
     expect(matches.rows[1].round).toBe(2);
     expect(matches.rows[2].round).toBe(6);
 
-    const scorers = await pool.query<{ player_name: string; team: string; goals_scored: number }>(
-      `SELECT p.player_name, p.team, p.goals_scored FROM bolao_match_players p
-        JOIN bolao_matches m ON m.id = p.match_id
-        WHERE m.edition_id = $1 AND p.goals_scored > 0
-        ORDER BY p.player_name`,
-      [editionId],
-    );
-    expect(scorers.rows).toEqual([
-      { player_name: 'Luiz Paulo', team: 'away', goals_scored: 1 },
-      { player_name: 'Pablo Vegetti', team: 'home', goals_scored: 1 },
-      { player_name: 'Philippe Coutinho', team: 'home', goals_scored: 1 },
-    ]);
-    // Gol contra (João Victor) não virou jogador com gol.
-    const ownGoal = await pool.query(
+    // Retirada do autor do gol: o sync não alimenta
+    // bolao_match_players — nenhum jogador e nenhum gol registrado.
+    const players = await pool.query<{ n: string }>(
       `SELECT COUNT(*) AS n FROM bolao_match_players p
         JOIN bolao_matches m ON m.id = p.match_id
-        WHERE m.edition_id = $1 AND p.player_name = 'Joao Victor' AND p.goals_scored > 0`,
+        WHERE m.edition_id = $1`,
       [editionId],
     );
-    expect(Number(ownGoal.rows[0].n)).toBe(0);
-
-    // Jogadores: 32 no Flamengo x Boavista (próximo, na janela de 7
-    // dias), 0 no Botafogo x Sampaio (20/02, fora da janela).
-    const players = await pool.query<{ match_api_id: number; n: string }>(
-      `SELECT m.api_fixture_id AS match_api_id, COUNT(*)::text AS n
-         FROM bolao_match_players p JOIN bolao_matches m ON m.id = p.match_id
-        WHERE m.edition_id = $1 GROUP BY m.api_fixture_id ORDER BY m.api_fixture_id`,
-      [editionId],
-    );
-    expect(players.rows).toEqual([
-      { match_api_id: 100001, n: '3' },
-      { match_api_id: 100002, n: '32' },
-    ]);
+    expect(Number(players.rows[0].n)).toBe(0);
   });
 
-  it('(k) sync idempotente: 2ª rodada não re-busca eventos/lineups nem duplica', async () => {
+  it('(k) sync idempotente: 2ª rodada não re-registra resultados nem duplica', async () => {
     const fake = new FakeApiFootballClient();
     const first = await syncBolaoEdition(pool, syncOpts(fake));
     expectSyncOk(first);
@@ -563,13 +498,8 @@ describe.skipIf(!dbAvailable)('bolão B2 — sync + HTTP (Postgres real)', () =>
     expect(second.fixtures_fetched).toBe(3);
     expect(second.matches_upserted).toBe(3);
     expect(second.results_recorded).toBe(0);
-    expect(second.scorers_recorded).toBe(0);
-    expect(second.players_added).toBe(0);
-    // Só a lista de jogos foi buscada de novo (+1); eventos e
-    // lineups não foram re-buscados.
+    // Só a lista de jogos foi buscada de novo (+1); nada mais.
     expect(fake.calls.fixtures).toBe(callsAfterFirst.fixtures + 1);
-    expect(fake.calls.events).toBe(callsAfterFirst.events);
-    expect(fake.calls.lineups).toBe(callsAfterFirst.lineups);
     const counts = await pool.query<{ matches: string; players: string }>(
       `SELECT
          (SELECT COUNT(*)::text FROM bolao_matches m
@@ -581,30 +511,25 @@ describe.skipIf(!dbAvailable)('bolão B2 — sync + HTTP (Postgres real)', () =>
           WHERE e.name = $1 AND e.season = $2) AS players`,
       [EDITION_NAME, EDITION_SEASON],
     );
-    expect(counts.rows[0]).toEqual({ matches: '3', players: '35' });
+    expect(counts.rows[0]).toEqual({ matches: '3', players: '0' });
   });
 
-  it('(l) force: re-busca eventos sem dobrar os gols', async () => {
+  it('(l) force: re-aplica o resultado sem duplicar', async () => {
     const fake = new FakeApiFootballClient();
     await syncBolaoEdition(pool, syncOpts(fake));
-    const eventsBefore = fake.calls.events;
+    const fixturesBefore = fake.calls.fixtures;
     const forced = await syncBolaoEdition(pool, syncOpts(fake, { force: true }));
     expectSyncOk(forced);
     expect(forced.results_recorded).toBe(1);
-    expect(fake.calls.events).toBe(eventsBefore + 1);
-    const goals = await pool.query<{ player_name: string; goals_scored: number }>(
-      `SELECT p.player_name, p.goals_scored FROM bolao_match_players p
-        JOIN bolao_matches m ON m.id = p.match_id
+    // Só a lista de jogos de novo (+1); o resultado é o mesmo.
+    expect(fake.calls.fixtures).toBe(fixturesBefore + 1);
+    const result = await pool.query<{ home_score: number; away_score: number; status: string }>(
+      `SELECT m.home_score, m.away_score, m.status FROM bolao_matches m
         JOIN bolao_editions e ON e.id = m.edition_id
-        WHERE e.name = $1 AND e.season = $2 AND p.goals_scored > 0
-        ORDER BY p.player_name`,
+        WHERE e.name = $1 AND e.season = $2 AND m.api_fixture_id = 100001`,
       [EDITION_NAME, EDITION_SEASON],
     );
-    expect(goals.rows).toEqual([
-      { player_name: 'Luiz Paulo', goals_scored: 1 },
-      { player_name: 'Pablo Vegetti', goals_scored: 1 },
-      { player_name: 'Philippe Coutinho', goals_scored: 1 },
-    ]);
+    expect(result.rows[0]).toEqual({ home_score: 2, away_score: 1, status: 'finished' });
   });
 
   it('(m) liga errada: sincronização recusada sem escrever nada (nem criar a edição)', async () => {
@@ -633,17 +558,29 @@ describe.skipIf(!dbAvailable)('bolão B2 — sync + HTTP (Postgres real)', () =>
   });
 
   it('(n) teto esgotado: para com budget_exhausted=true e resumo parcial', async () => {
-    const fake = new FakeApiFootballClient({ budget: 1 });
+    const fake = new FakeApiFootballClient({ budget: 0 });
     const summary = await syncBolaoEdition(
       pool,
       syncOpts(fake, { editionName: 'BOLAO-B2-TESTE Teto' }),
     );
     expect(summary.ok).toBe(false);
     expect(summary.budget_exhausted).toBe(true);
-    // A lista de jogos (1 requisição) coube no teto; os eventos não.
-    expect(summary.fixtures_fetched).toBe(3);
-    expect(summary.matches_upserted).toBe(3);
+    // Nem a lista de jogos coube no teto: nada foi escrito.
+    expect(summary.fixtures_fetched).toBe(0);
+    expect(summary.matches_upserted).toBe(0);
     expect(summary.results_recorded).toBe(0);
+
+    // Com teto 1 a rodada completa: ela usa só 1 requisição (a lista).
+    const fakeOne = new FakeApiFootballClient({ budget: 1 });
+    const okSummary = await syncBolaoEdition(
+      pool,
+      syncOpts(fakeOne, { editionName: 'BOLAO-B2-TESTE Teto 1' }),
+    );
+    expectSyncOk(okSummary);
+    expect(okSummary.fixtures_fetched).toBe(3);
+    expect(okSummary.matches_upserted).toBe(3);
+    expect(okSummary.results_recorded).toBe(1);
+    expect(okSummary.requests_used).toBe(1);
   });
 
   it('(o) HTTP: 503/401/202/409 + status; sem chave, erro explícito no last_run', async () => {
@@ -665,9 +602,8 @@ describe.skipIf(!dbAvailable)('bolão B2 — sync + HTTP (Postgres real)', () =>
     const statusNoToken = await app.inject({ method: 'GET', url: '/bolao/admin/sync/status' });
     expect(statusNoToken.statusCode).toBe(401);
 
-    // Edição própria do teste HTTP (a sincronização usa o `now` real,
-    // 2026-12-09: os jogos de 2027 estão fora da janela de 7 dias,
-    // então players_added é 0 — só o resultado é registrado).
+    // Edição própria do teste HTTP (a sincronização registra só o
+    // resultado — sem jogadores e sem autores de gol).
     const edition = await pool.query<{ id: string }>(
       `INSERT INTO bolao_editions (name, season, status)
        VALUES ('BOLAO-B2-TESTE HTTP', '2099', 'draft') RETURNING id`,

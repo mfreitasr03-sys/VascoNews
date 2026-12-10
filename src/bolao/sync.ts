@@ -17,40 +17,31 @@
 //   3. Upsert dos jogos por (edition_id, api_fixture_id) (UNIQUE,
 //      mas ainda 'scheduled' no banco vai para a fase 4; jogo
 //      cancelado na API vira 'cancelled' (só se ainda 'scheduled').
-//   4. Resultados (1 requisição por jogo encerrado SEM resultado
-//      sincronizado: /fixtures/events): placar oficial, status
-//      'finished', result_source='api-football', result_synced_at.
-//      Os autores dos gols (type=Goal) viram/atualizam linhas em
-//      bolao_match_players com goals_scored — gol contra NÃO conta
-//      (detail 'Own Goal'), pênalti convertido CONTA (detail
-//      'Penalty'). Sem autores de gol confiáveis não há apuração do
-//      bônus de 5 pontos (D3) — por isso a cobertura de eventos é
-//      confirmada ao vivo antes da 1ª sincronização real (ver
-//      src/bolao/check-coverage.ts).
-//   5. Jogadores (1 requisição por jogo próximo SEM jogadores:
-//      /fixtures/lineups): escalação + reservas dos dois times dos
-//      jogos com apito nos próximos N dias (padrão 7, env
-//      BOLAO_PLAYERS_WINDOW_DAYS) — é a lista que o usuário vê
-//      para o palpite de goleador (B3).
+//   4. Resultados (SEM requisição extra: o placar oficial já vem
+//      na lista de jogos da fase 1): jogos encerrados (FT/AET/PEN)
+//      sem resultado sincronizado viram 'finished' com o placar
+//      oficial, result_source='api-football' e result_synced_at.
+//      Jogo encerrado sem placar na lista é registrado em log e
+//      pulado (não vira resultado). A B2 NÃO busca eventos de gol
+//      nem escalações e NÃO escreve em bolao_match_players — retirada
+//      do autor do gol (decisão de Marlon, 2026-12-09 ~21:41 -03).
 //
-// Orçamento (plano gratuito, 100/dia): 1 (lista) + 1 por jogo
-// encerrado sem resultado + 1 por jogo próximo sem jogadores.
-// Dia típico de rodada (6 jogos): ~13 requisições. Dia sem jogos:
-// 1. Ao esgotar o teto, a rodada PARA com budget_exhausted=true e
+// Orçamento (plano gratuito, 100/dia): 1 requisição por rodada (só
+// a lista de jogos). Dia de rodada (6 jogos): 1. Dia sem jogos: 1.
+// Ao esgotar o teto, a rodada PARA com budget_exhausted=true e
 // devolve o resumo parcial — nunca escreve dado parcial como se
 // fosse completo. Sem polling, sem placar ao vivo.
 //
 // Concorrência: o endpoint POST /bolao/admin/sync guarda a rodada
 // em curso em memória (409 se já houver uma); entre processos a
 // sincronização é segura porque todos os writes são upserts por
-// (edition_id, api_fixture_id) / (match_id, player_name) — duas
-// rodadas simultâneas convergem para o mesmo estado.
+// (edition_id, api_fixture_id) — duas rodadas simultâneas convergem
+// para o mesmo estado.
 
 import type pg from 'pg';
 import {
   createApiFootballClient,
   type ApiFootballClient,
-  type ApiFootballEvent,
   type ApiFootballFixture,
   type ApiFootballUsage,
   ApiFootballBudgetExhausted,
@@ -61,7 +52,6 @@ export const BOLAO_DEFAULT_LEAGUE_ID = 74;
 export const BOLAO_DEFAULT_SEASON = 2027;
 export const BOLAO_DEFAULT_EDITION_NAME = 'Campeonato Carioca';
 export const BOLAO_DEFAULT_SEASON_LABEL = '2027';
-export const BOLAO_DEFAULT_PLAYERS_WINDOW_DAYS = 7;
 
 /** Status de jogo na API que contam como encerrado (com placar final). */
 export const FINISHED_STATUSES = new Set(['FT', 'AET', 'PEN']);
@@ -82,14 +72,10 @@ export interface BolaoSyncOptions {
   season?: number;
   editionName?: string;
   seasonLabel?: string;
-  /** Janela (dias) para carregar jogadores dos jogos próximos. Padrão 7. */
-  playersWindowDays?: number;
-  /** Re-busca eventos de jogos já sincronizados. Padrão false. */
+  /** Re-aplica o resultado de jogos já sincronizados. Padrão false. */
   force?: boolean;
   /** Cliente injetado (testes usam fake). Sem ele, o cliente real. */
   client?: ApiFootballClient;
-  /** "Agora" injetado (testes). Padrão new Date(). */
-  now?: Date;
 }
 
 export interface BolaoSyncSummary {
@@ -102,8 +88,6 @@ export interface BolaoSyncSummary {
   fixtures_fetched: number;
   matches_upserted: number;
   results_recorded: number;
-  scorers_recorded: number;
-  players_added: number;
   requests_used: number;
   requests_remaining: number;
   budget_exhausted: boolean;
@@ -123,8 +107,6 @@ export interface BolaoSyncStatus {
   matches_finished: number;
   matches_cancelled: number;
   matches_with_result: number;
-  players_total: number;
-  scorers_total: number;
   last_result_synced_at: string | null;
 }
 
@@ -136,7 +118,7 @@ function envInt(name: string, fallback: number): number {
 }
 
 export function resolveBolaoSyncConfig(opts: BolaoSyncOptions = {}): Required<
-  Omit<BolaoSyncOptions, 'editionId' | 'client' | 'now' | 'force'>
+  Omit<BolaoSyncOptions, 'editionId' | 'client' | 'force'>
 > & { editionId?: string; force: boolean } {
   return {
     editionId: opts.editionId,
@@ -145,25 +127,12 @@ export function resolveBolaoSyncConfig(opts: BolaoSyncOptions = {}): Required<
     editionName: opts.editionName ?? process.env.BOLAO_EDITION_NAME ?? BOLAO_DEFAULT_EDITION_NAME,
     seasonLabel:
       opts.seasonLabel ?? process.env.BOLAO_SEASON_LABEL ?? BOLAO_DEFAULT_SEASON_LABEL,
-    playersWindowDays:
-      opts.playersWindowDays ??
-      envInt('BOLAO_PLAYERS_WINDOW_DAYS', BOLAO_DEFAULT_PLAYERS_WINDOW_DAYS),
     force: opts.force ?? false,
   };
 }
 
 function log(obj: Record<string, unknown>): void {
   console.log(JSON.stringify(obj));
-}
-
-/** Normaliza nome de time para comparar evento ↔ jogo (mesma fonte, mas sem surpresa). */
-function normalizeTeamName(name: string): string {
-  return name
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
 }
 
 /** Extrai o número da rodada de "Taça Guanabara - 1" → 1; null se não houver número. */
@@ -212,38 +181,6 @@ export function assignRounds(
     rounds.set(f.fixture.id, labelRound.get(label) as number);
   }
   return rounds;
-}
-
-/** Conta os gols válidos por jogador (nome normalizado) e lado ('home'|'away'). */
-export function countGoalEvents(
-  events: ApiFootballEvent[],
-  homeTeamName: string,
-  awayTeamName: string,
-): Map<string, { playerName: string; team: 'home' | 'away'; goals: number }> {
-  const home = normalizeTeamName(homeTeamName);
-  const away = normalizeTeamName(awayTeamName);
-  const counted = new Map<string, { playerName: string; team: 'home' | 'away'; goals: number }>();
-  for (const ev of events) {
-    // Só gol válido: gol contra não conta para o bônus de goleador
-    // (D3) e pênalti perdido não é gol. Pênalti convertido conta.
-    if (ev.type !== 'Goal') continue;
-    if (ev.detail === 'Own Goal' || ev.detail === 'Missed Penalty') continue;
-    const playerName = (ev.player?.name ?? '').trim();
-    if (!playerName) continue;
-    const teamNorm = normalizeTeamName(ev.team?.name ?? '');
-    let team: 'home' | 'away' | null = null;
-    if (teamNorm === home) team = 'home';
-    else if (teamNorm === away) team = 'away';
-    else {
-      log({ msg: 'bolao_sync_event_team_unknown', team: ev.team?.name, player: playerName });
-      continue;
-    }
-    const key = `${team}:${playerName.toLowerCase()}`;
-    const prev = counted.get(key);
-    if (prev) prev.goals += 1;
-    else counted.set(key, { playerName, team, goals: 1 });
-  }
-  return counted;
 }
 
 interface MatchRow {
@@ -328,7 +265,6 @@ export async function syncBolaoEdition(
   opts: BolaoSyncOptions = {},
 ): Promise<BolaoSyncSummary> {
   const cfg = resolveBolaoSyncConfig(opts);
-  const now = opts.now ?? new Date();
   const startedAt = new Date().toISOString();
   const client = opts.client ?? customClient ?? createApiFootballClient();
   const summary: BolaoSyncSummary = {
@@ -341,8 +277,6 @@ export async function syncBolaoEdition(
     fixtures_fetched: 0,
     matches_upserted: 0,
     results_recorded: 0,
-    scorers_recorded: 0,
-    players_added: 0,
     requests_used: 0,
     requests_remaining: 0,
     budget_exhausted: false,
@@ -424,7 +358,8 @@ export async function syncBolaoEdition(
     }
 
     // Fase 4 — resultados dos jogos encerrados sem resultado
-    // sincronizado (1 requisição de eventos por jogo).
+    // sincronizado (SEM requisição extra: o placar já veio na lista
+    // da fase 1). Jogos sem placar na lista são pulados com log.
     const { rows: matches } = await pool.query<MatchRow>(
       `SELECT id, api_fixture_id, status, home_team, away_team, kickoff_at, result_synced_at
          FROM bolao_matches WHERE edition_id = $1 AND api_fixture_id IS NOT NULL`,
@@ -450,31 +385,6 @@ export async function syncBolaoEdition(
         });
         continue;
       }
-      let events: ApiFootballEvent[];
-      try {
-        events = await client.getFixtureEvents(match.api_fixture_id as number);
-      } catch (err) {
-        if (err instanceof ApiFootballBudgetExhausted) {
-          summary.budget_exhausted = true;
-          return finish();
-        }
-        throw err;
-      }
-      // Zera os gols antes de reaplicar (re-sincronização/force não
-      // soma os gols duas vezes).
-      await pool.query('UPDATE bolao_match_players SET goals_scored = 0 WHERE match_id = $1', [match.id]);
-      const scorers = countGoalEvents(events, match.home_team, match.away_team);
-      for (const scorer of scorers.values()) {
-        await pool.query(
-          `INSERT INTO bolao_match_players (match_id, player_name, team, goals_scored)
-           VALUES ($1, $2, $3, $4)
-           ON CONFLICT (match_id, player_name) DO UPDATE SET
-             goals_scored = EXCLUDED.goals_scored,
-             team = EXCLUDED.team`,
-          [match.id, scorer.playerName, scorer.team, scorer.goals],
-        );
-        summary.scorers_recorded += 1;
-      }
       await pool.query(
         `UPDATE bolao_matches
             SET status = 'finished', home_score = $2, away_score = $3,
@@ -483,58 +393,6 @@ export async function syncBolaoEdition(
         [match.id, fixture.goals.home, fixture.goals.away],
       );
       summary.results_recorded += 1;
-    }
-
-    // Fase 5 — jogadores dos jogos próximos sem jogadores (1
-    // requisição de lineups por jogo).
-    const windowEnd = new Date(now.getTime() + cfg.playersWindowDays * 24 * 60 * 60 * 1000);
-    const { rows: upcoming } = await pool.query<MatchRow>(
-      `SELECT m.id, m.api_fixture_id, m.status, m.home_team, m.away_team, m.kickoff_at, m.result_synced_at
-         FROM bolao_matches m
-        WHERE m.edition_id = $1 AND m.status = 'scheduled' AND m.api_fixture_id IS NOT NULL
-          AND m.kickoff_at >= $2 AND m.kickoff_at <= $3
-          AND NOT EXISTS (SELECT 1 FROM bolao_match_players p WHERE p.match_id = m.id)
-        ORDER BY m.kickoff_at ASC, m.id ASC`,
-      [edition.id, now.toISOString(), windowEnd.toISOString()],
-    );
-    for (const match of upcoming) {
-      let lineups;
-      try {
-        lineups = await client.getFixtureLineups(match.api_fixture_id as number);
-      } catch (err) {
-        if (err instanceof ApiFootballBudgetExhausted) {
-          summary.budget_exhausted = true;
-          return finish();
-        }
-        throw err;
-      }
-      const home = normalizeTeamName(match.home_team);
-      const away = normalizeTeamName(match.away_team);
-      const seen = new Set<string>();
-      for (const lineup of lineups) {
-        const teamNorm = normalizeTeamName(lineup.team.name);
-        const team = teamNorm === home ? 'home' : teamNorm === away ? 'away' : null;
-        if (!team) {
-          log({ msg: 'bolao_sync_lineup_team_unknown', team: lineup.team.name, match_id: match.id });
-          continue;
-        }
-        const players = [...lineup.startXI, ...lineup.substitutes];
-        for (const entry of players) {
-          const name = (entry.player?.name ?? '').trim();
-          if (!name) continue;
-          const key = `${team}:${name.toLowerCase()}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          const inserted = await pool.query(
-            `INSERT INTO bolao_match_players (match_id, player_name, team, goals_scored)
-             VALUES ($1, $2, $3, 0)
-             ON CONFLICT (match_id, player_name) DO NOTHING
-             RETURNING id`,
-            [match.id, name, team],
-          );
-          summary.players_added += inserted.rows.length;
-        }
-      }
     }
 
     return finish();
@@ -583,8 +441,6 @@ export async function getBolaoSyncStatus(
       matches_finished: 0,
       matches_cancelled: 0,
       matches_with_result: 0,
-      players_total: 0,
-      scorers_total: 0,
       last_result_synced_at: null,
     };
   }
@@ -595,17 +451,10 @@ export async function getBolaoSyncStatus(
   );
   const byStatus = new Map(counts.rows.map((r) => [r.status, Number(r.n)]));
   const totals = await pool.query<{
-    players_total: string;
-    scorers_total: string;
     matches_with_result: string;
     last_result_synced_at: string | null;
   }>(
     `SELECT
-       (SELECT COUNT(*)::text FROM bolao_match_players p
-         JOIN bolao_matches m ON m.id = p.match_id WHERE m.edition_id = $1) AS players_total,
-       (SELECT COUNT(*)::text FROM bolao_match_players p
-         JOIN bolao_matches m ON m.id = p.match_id
-        WHERE m.edition_id = $1 AND p.goals_scored > 0) AS scorers_total,
        (SELECT COUNT(*)::text FROM bolao_matches
          WHERE edition_id = $1 AND result_synced_at IS NOT NULL) AS matches_with_result,
        (SELECT MAX(result_synced_at) FROM bolao_matches WHERE edition_id = $1) AS last_result_synced_at`,
@@ -625,8 +474,6 @@ export async function getBolaoSyncStatus(
     matches_finished: byStatus.get('finished') ?? 0,
     matches_cancelled: byStatus.get('cancelled') ?? 0,
     matches_with_result: Number(t.matches_with_result),
-    players_total: Number(t.players_total),
-    scorers_total: Number(t.scorers_total),
     last_result_synced_at: t.last_result_synced_at,
   };
 }

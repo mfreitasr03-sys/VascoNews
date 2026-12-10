@@ -20,8 +20,9 @@
 //   (g) history vazio para usuário novo e preenchido após insert
 //       simulando a B4;
 //   (h) ranking público: exige edition_id, ordena com desempate
-//       (total → exatos → artilheiros → vencedores → nome) e NÃO
-//       expõe e-mail/telefone;
+//       (total → exatos → vencedores → nome, sem o critério de
+//       artilheiro — retirado por decisão de Marlon, 2026-12-09
+//       ~21:41 -03) e NÃO expõe e-mail/telefone;
 //   (i) 401 sem token / com token inválido; 503 sem SUPABASE_URL
 //       configurado (o ranking é público e não é afetado).
 //   Correções da auditoria da PR #29 (testes j–n):
@@ -385,7 +386,7 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     // Massa: A e B com palpite + apuração no jogo 1 da edição 2.
     const predA = await insertPrediction(USER_A, match2Ids[0]);
     const predB = await insertPrediction(USER_B, match2Ids[0]);
-    await insertScoring(predA, 15, 10, 0, 5);
+    await insertScoring(predA, 10, 10, 0, 0);
     await insertScoring(predB, 3, 0, 3, 0);
 
     const client = await pool.connect();
@@ -490,37 +491,37 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
   });
 
   it('(h) ranking: exige edition_id, ordena com desempate e não expõe e-mail/telefone', async () => {
-    // Massa (totais iguais para forçar o desempate):
-    // - Ana (D): jogo 1 = 15 (exatos 10, artilheiros 5, vencedores 0)
-    // - Zeca (A): jogo 1 = 15 (exatos 10, artilheiros 5, vencedores 0)
-    //   → empate total: nome ASC decide (Ana antes de Zeca).
-    // - Beto (B): jogos 1–3 = 5 + 5 + 5 = 15 (exatos 0, artilheiros 15)
-    //   → perde para A/D nos exatos.
-    // - Celia (F): jogos 1–5 = 3 × 5 = 15 (exatos 0, artilheiros 0)
-    //   → perde para B nos artilheiros.
-    // - Rui (C): jogo 3 = 13 (exatos 10, vencedores 3) → último, por total.
+    // Massa (pontuação SEM artilheiro: exato 10, vencedor 3, máx. 10/jogo):
+    // - Ana (D): jogo 1 = 10 (exato 10, vencedores 0)
+    // - Zeca (A): jogo 1 = 10 (exato 10, vencedores 0)
+    //   → empate em total e exatos: nome ASC decide (Ana antes de Zeca).
+    // - Beto (B): jogos 1–3 = 3 + 3 + 3 = 9 (exatos 0, vencedores 9)
+    //   → terceiro, por total.
+    // - Celia (F): jogos 1–2 = 3 + 3 = 6 → quarta, por total.
+    // - Rui (C): jogo 3 = 3 (vencedor) → último, por total.
+    // Detalhe: com 10/3, fixar total + exatos determina os vencedores
+    // (total = 10×exatos + 3×vencedores) — o passo "vencedores" do
+    // desempate nunca desempataria sozinho; ele existe por fidelidade
+    // à ordem D3 (ver docs/DECISOES.md, B1). O teste pina total →
+    // exatos → nome no empate total Ana/Zeca.
     await createProfile('token-usuario-d', 'Ana', '(21) 99999-0013');
     await createProfile('token-usuario-f', 'Celia', '(21) 99999-0014');
     const predD = await insertPrediction(USER_D, matchIds[0]);
-    await insertScoring(predD, 15, 10, 0, 5);
+    await insertScoring(predD, 10, 10, 0, 0);
     const predA = await insertPrediction(USER_A, matchIds[0]);
-    await insertScoring(predA, 15, 10, 0, 5);
+    await insertScoring(predA, 10, 10, 0, 0);
     const predB1 = await insertPrediction(USER_B, matchIds[1]);
     const predB2 = await insertPrediction(USER_B, matchIds[2]);
     const predB3 = await insertPrediction(USER_B, matchIds[3]);
-    await insertScoring(predB1, 5, 0, 0, 5);
-    await insertScoring(predB2, 5, 0, 0, 5);
-    await insertScoring(predB3, 5, 0, 0, 5);
+    await insertScoring(predB1, 3, 0, 3, 0);
+    await insertScoring(predB2, 3, 0, 3, 0);
+    await insertScoring(predB3, 3, 0, 3, 0);
     const predF1 = await insertPrediction(USER_F, matchIds[0]);
     const predF2 = await insertPrediction(USER_F, matchIds[1]);
-    const predF3 = await insertPrediction(USER_F, matchIds[2]);
-    const predF4 = await insertPrediction(USER_F, matchIds[3]);
-    const predF5 = await insertPrediction(USER_F, matchIds[4]);
-    for (const p of [predF1, predF2, predF3, predF4, predF5]) {
-      await insertScoring(p, 3, 0, 3, 0);
-    }
+    await insertScoring(predF1, 3, 0, 3, 0);
+    await insertScoring(predF2, 3, 0, 3, 0);
     const predC = await insertPrediction(USER_C, matchIds[2]);
-    await insertScoring(predC, 13, 10, 3, 0);
+    await insertScoring(predC, 3, 0, 3, 0);
 
     // Sem edition_id → 400; UUID inválido → 400.
     const noEdition = await app.inject({ method: 'GET', url: '/bolao/ranking' });
@@ -543,7 +544,7 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     const positions = (body.ranking as Array<Record<string, any>>).map((r) => r.position);
     expect(positions).toEqual([1, 2, 3, 4, 5]);
     const totals = (body.ranking as Array<Record<string, any>>).map((r) => r.points_total);
-    expect(totals).toEqual([15, 15, 15, 15, 13]);
+    expect(totals).toEqual([10, 10, 9, 6, 3]);
     // Nada de e-mail/telefone em nenhuma linha.
     const raw = JSON.stringify(body.ranking);
     expect(raw).not.toContain('@exemplo.local');
@@ -552,6 +553,9 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
       expect(row).not.toHaveProperty('email');
       expect(row).not.toHaveProperty('phone');
       expect(row).not.toHaveProperty('user_id');
+      // Retirada do autor do gol: o ranking não devolve mais o
+      // componente de artilheiro.
+      expect(row).not.toHaveProperty('points_scorer');
     }
     // Segunda chamada: cache (60 s).
     const second = await app.inject({

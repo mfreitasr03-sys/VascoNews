@@ -1403,7 +1403,7 @@ app.post('/admin/takedowns/:id/revoke', async (request, reply) => {
 //                          B4 preencher bolao_points_history).
 //   GET  /bolao/ranking    (público; exige edition_id) posição +
 //                          nome de exibição + pontos, com desempate
-//                          total → exatos → artilheiros → vencedores
+//                          total → exatos → vencedores
 //                          → nome; NUNCA e-mail/telefone.
 //
 // Sem SUPABASE_URL/SUPABASE_ANON_KEY: 503 (mesmo padrão do
@@ -1623,7 +1623,8 @@ app.get('/api/bolao/me/history', handleBolaoHistory);
 // Ranking público por edição: agrega bolao_scoring via
 // predictions → usuário e matches → edição. Só entram usuários com
 // ao menos um palpite apurado (sem scoring, sem linha). Desempate
-// (D3): total DESC, exatos DESC, artilheiros DESC, vencedores DESC,
+// (D3, sem o critério de artilheiro — retirado por decisão de Marlon,
+// 2026-12-09 ~21:41 -03): total DESC, exatos DESC, vencedores DESC,
 // nome ASC. O nome de exibição é o nome do cadastro; quem ainda não
 // completou o perfil aparece como "Torcedor vascaíno". NUNCA e-mail
 // ou telefone na resposta. Cache de 60 s, como as demais listas
@@ -1647,7 +1648,6 @@ async function handleBolaoRanking(request: FastifyRequest, reply: FastifyReply) 
     points_total: number;
     points_score: number;
     points_winner: number;
-    points_scorer: number;
     scored_predictions: number;
   }>(
     `SELECT u.id AS user_id,
@@ -1655,7 +1655,6 @@ async function handleBolaoRanking(request: FastifyRequest, reply: FastifyReply) 
             COALESCE(SUM(s.points_total), 0)::int AS points_total,
             COALESCE(SUM(s.points_score), 0)::int AS points_score,
             COALESCE(SUM(s.points_winner), 0)::int AS points_winner,
-            COALESCE(SUM(s.points_scorer), 0)::int AS points_scorer,
             COUNT(s.id)::int AS scored_predictions
        FROM bolao_scoring s
        JOIN bolao_predictions p ON p.id = s.prediction_id
@@ -1663,7 +1662,7 @@ async function handleBolaoRanking(request: FastifyRequest, reply: FastifyReply) 
        JOIN users u ON u.id = p.user_id
       WHERE m.edition_id = $1
       GROUP BY u.id, u.name
-      ORDER BY points_total DESC, points_score DESC, points_scorer DESC,
+      ORDER BY points_total DESC, points_score DESC,
                points_winner DESC, display_name ASC, u.id ASC
       LIMIT $2`,
     [editionId, limit],
@@ -1676,7 +1675,6 @@ async function handleBolaoRanking(request: FastifyRequest, reply: FastifyReply) 
       points_total: r.points_total,
       points_score: r.points_score,
       points_winner: r.points_winner,
-      points_scorer: r.points_scorer,
       scored_predictions: r.scored_predictions,
     })),
   };
@@ -1692,8 +1690,8 @@ app.get('/api/bolao/ranking', handleBolaoRanking);
 // Bolão — etapa B2: jogos e resultados via API-Football (migration 013).
 //
 // Sincronização programada DIÁRIA (não ao vivo, sem polling — o plano
-// gratuito tem 100 requisições/dia; a rodada usa ~13 num dia de
-// rodada, 1 num dia sem jogos; ver src/bolao/sync.ts).
+// gratuito tem 100 requisições/dia; a rodada usa 1 requisição, só a
+// lista de jogos; ver src/bolao/sync.ts).
 //
 //   POST /bolao/admin/sync        (token) dispara a rodada (202 +
 //                                 roda em segundo plano, como o POST
@@ -1714,8 +1712,8 @@ app.get('/api/bolao/ranking', handleBolaoRanking);
 // Trava contra execução dupla: reserva em memória NESTE processo
 // (409 se já houver rodada em curso). Entre processos/instâncias a
 // rodada é segura porque todos os writes são upserts por
-// (edition_id, api_fixture_id) / (match_id, player_name) — duas
-// rodadas simultâneas convergem para o mesmo estado.
+// (edition_id, api_fixture_id) — duas rodadas simultâneas convergem
+// para o mesmo estado.
 //
 // Em produção (Render Free, sem worker): um agendador externo chama
 // POST /bolao/admin/sync 1x/dia (de manhã, após a rodada anterior —
@@ -1775,8 +1773,6 @@ async function runBolaoSyncInBackground(
         fixtures_fetched: 0,
         matches_upserted: 0,
         results_recorded: 0,
-        scorers_recorded: 0,
-        players_added: 0,
         requests_used: 0,
         requests_remaining: 0,
         budget_exhausted: false,
@@ -1798,8 +1794,6 @@ async function runBolaoSyncInBackground(
         fixtures_fetched: 0,
         matches_upserted: 0,
         results_recorded: 0,
-        scorers_recorded: 0,
-        players_added: 0,
         requests_used: 0,
         requests_remaining: 0,
         budget_exhausted: false,

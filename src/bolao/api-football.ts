@@ -26,10 +26,11 @@
 //     Limitação conhecida: o contador é por processo — um restart
 //     (ex.: o plano Free do Render dorme e acorda) zera a contagem
 //     local. O risco é aceitável porque a sincronização diária usa
-//     ~13 requisições (ver src/bolao/sync.ts) e a API responde
-//     403/429 quando o teto REAL é atingido — esse erro é
-//     registrado na rodada e a sincronização para com flag, sem
-//     escrever dado parcial como se fosse completo.
+//     1 requisição por rodada (só a lista de jogos — ver
+//     src/bolao/sync.ts) e a API responde 403/429 quando o teto REAL
+//     é atingido — esse erro é registrado na rodada e a
+//     sincronização para com flag, sem escrever dado parcial como se
+//     fosse completo.
 //   - Sem polling, sem placar ao vivo: a B2 só faz sincronização
 //     programada diária (POST /bolao/admin/sync ou CLI).
 //
@@ -163,25 +164,6 @@ export interface ApiFootballFixture {
   goals: { home: number | null; away: number | null };
 }
 
-export interface ApiFootballEvent {
-  time: { elapsed: number | null };
-  team: { id: number; name: string };
-  player: { id: number | null; name: string | null };
-  type: string;
-  detail: string;
-}
-
-export interface ApiFootballLineupPlayer {
-  player: { id: number; name: string; number: number | null; pos: string | null };
-}
-
-export interface ApiFootballLineup {
-  team: { id: number; name: string };
-  formation: string | null;
-  startXI: ApiFootballLineupPlayer[];
-  substitutes: ApiFootballLineupPlayer[];
-}
-
 export interface ApiFootballLeagueSearchResult {
   league: { id: number; name: string; type: string };
   country: { name: string; code: string | null };
@@ -190,9 +172,6 @@ export interface ApiFootballLeagueSearchResult {
     start: string;
     end: string;
     current: boolean;
-    coverage: {
-      fixtures: { events: boolean; lineups: boolean; statistics_fixtures: boolean };
-    };
   }>;
 }
 
@@ -215,8 +194,6 @@ export interface ApiFootballClientOptions {
 
 export interface ApiFootballClient {
   getFixtures(leagueId: number, season: number): Promise<ApiFootballFixture[]>;
-  getFixtureEvents(fixtureId: number): Promise<ApiFootballEvent[]>;
-  getFixtureLineups(fixtureId: number): Promise<ApiFootballLineup[]>;
   searchLeagues(query: string, season: number): Promise<ApiFootballLeagueSearchResult[]>;
   usage(now?: Date): ApiFootballUsage;
 }
@@ -300,12 +277,6 @@ export function createApiFootballClient(
   return {
     getFixtures(leagueId, season) {
       return request<ApiFootballFixture[]>('/fixtures', { league: leagueId, season });
-    },
-    getFixtureEvents(fixtureId) {
-      return request<ApiFootballEvent[]>('/fixtures/events', { fixture: fixtureId });
-    },
-    getFixtureLineups(fixtureId) {
-      return request<ApiFootballLineup[]>('/fixtures/lineups', { fixture: fixtureId });
     },
     searchLeagues(query, season) {
       return request<ApiFootballLeagueSearchResult[]>('/leagues', { search: query, season });
