@@ -25,12 +25,13 @@ describe('TorcidaPhoto', () => {
     render(<HomeView />);
     const caption = screen.getByText('A torcida no estádio');
     const figure = caption.closest('figure');
+    if (!figure) throw new Error('figura da foto não encontrada');
     expect(figure?.parentElement?.firstElementChild).toBe(figure);
     const disclaimer = screen.getByText(
       'Projeto independente, sem vínculo oficial com o Vasco.',
     );
     expect(
-      figure?.compareDocumentPosition(disclaimer) &
+      figure.compareDocumentPosition(disclaimer) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(screen.getByText('Espaço reservado')).toBeInTheDocument();

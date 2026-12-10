@@ -52,9 +52,11 @@ describe('ClusterCard', () => {
   });
 
   it('sem foto, não renderiza área de imagem — só o texto da chamada', () => {
+    const representative = cluster.representative;
+    if (!representative) throw new Error('fixture sem representative');
     const noPhoto: ClusterCardData = {
       ...cluster,
-      representative: { ...cluster.representative, image_url: null },
+      representative: { ...representative, image_url: null },
     };
     render(
       <ClusterCard cluster={noPhoto} isFavorite={false} onToggleFavorite={() => {}} onOpen={() => {}} />,
