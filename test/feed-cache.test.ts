@@ -26,6 +26,9 @@ const { clusterRow, memberRow, memberRow2, calls, fakePool } = vi.hoisted(() => 
     source_name: 'Vasco Notícias',
     category_slug: 'mercado-da-bola',
     category_name: 'Mercado da Bola',
+    // P0-B2: a query em lote devolve o cluster de cada membro; o
+    // agrupamento em memória depende desta coluna.
+    member_cluster_id: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
   };
   const memberRow = {
     id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
@@ -48,7 +51,11 @@ const { clusterRow, memberRow, memberRow2, calls, fakePool } = vi.hoisted(() => 
   const calls = { feedList: 0, feedMembers: 0, sources: 0, categories: 0 };
   const fakePool = {
     query: async (sql: string, params?: unknown[]) => {
-      if (sql.includes('SELECT 1')) return { rows: [{ '?column?': 1 }] };
+      // O NOT EXISTS (SELECT 1 FROM content_takedowns ...) da retirada
+      // (migration 007) está no WHERE das consultas de feed/artigos. O
+      // 'SELECT 1' do /health é só ele; se o branch 'SELECT 1' viesse
+      // antes, as consultas casariam nele (mesmo caso de
+      // test/server.test.ts) — por isso ele fica por último.
       if (sql.includes('FROM clusters c')) {
         calls.feedList += 1;
         if (params?.[0] === 'cluster-desconhecido') return { rows: [] };
@@ -76,6 +83,7 @@ const { clusterRow, memberRow, memberRow2, calls, fakePool } = vi.hoisted(() => 
         calls.categories += 1;
         return { rows: [{ slug: 'jogo', name: 'Jogo' }] };
       }
+      if (sql.includes('SELECT 1')) return { rows: [{ '?column?': 1 }] };
       return { rows: [] };
     },
     on: () => undefined,

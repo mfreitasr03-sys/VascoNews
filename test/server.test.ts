@@ -23,8 +23,12 @@ const { articleRow, fakePool } = vi.hoisted(() => {
       if (sql.includes('FROM categories')) {
         return { rows: [{ slug: 'jogo', name: 'Jogo' }] };
       }
-      if (sql.includes('SELECT 1')) return { rows: [{ '?column?': 1 }] };
+      // Ordem importa: as consultas de artigos trazem um NOT EXISTS
+      // (SELECT 1 FROM content_takedowns ...) no WHERE (retirada —
+      // migration 007). O 'SELECT 1' do /health é só ele; se o branch
+      // 'SELECT 1' viesse antes, as consultas de artigos casariam nele.
       if (sql.includes('FROM articles')) return { rows: [articleRow] };
+      if (sql.includes('SELECT 1')) return { rows: [{ '?column?': 1 }] };
       return { rows: [] };
     },
     on: () => undefined,

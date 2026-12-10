@@ -25,6 +25,9 @@ const { clusterRow, memberRow, memberRow2, fakePool } = vi.hoisted(() => {
     source_name: 'Vasco Notícias',
     category_slug: 'mercado-da-bola',
     category_name: 'Mercado da Bola',
+    // P0-B2: a query em lote devolve o cluster de cada membro; o
+    // agrupamento em memória depende desta coluna.
+    member_cluster_id: 'cccccccc-cccc-cccc-cccc-cccccccccccc',
   };
   const memberRow = {
     id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',

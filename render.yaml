@@ -16,6 +16,15 @@
 #   ANTHROPIC_API_KEY — opcional; sem ela, só as regras (sem custo de LLM)
 #   INGEST_TOKEN — obrigatório; sem ele o POST /ingest recusa tudo com 503.
 #     Gere um valor longo e aleatório (ex.: openssl rand -hex 32).
+#   API_FOOTBALL_KEY — obrigatório para o Bolão (B2); sem ela o
+#     POST /bolao/admin/sync termina com erro explícito e não escreve
+#     nada. A chave é criada no dashboard da API-Football
+#     (https://www.api-football.com/) e vai SÓ como env no Render —
+#     nunca neste arquivo, no chat ou na PR.
+#   BOLAO_API_FOOTBALL_LEAGUE_ID / BOLAO_API_FOOTBALL_SEASON — opcionais
+#     (padrões 74 / 2027, Campeonato Carioca 2027). Confirmar o id da
+#     liga ao vivo antes da 1ª sincronização real:
+#     npm run bolao:check-coverage (com a chave no ambiente).
 #   DATA_RETENTION_DAYS — opcional; padrão 30 (remoção de artigos antigos
 #     ao fim de cada rodada de ingestão)
 
@@ -45,5 +54,11 @@ services:
         value: "1"
       - key: INGEST_TOKEN
         sync: false
+      - key: API_FOOTBALL_KEY
+        sync: false
+      - key: BOLAO_API_FOOTBALL_LEAGUE_ID
+        value: "74"
+      - key: BOLAO_API_FOOTBALL_SEASON
+        value: "2027"
       - key: DATA_RETENTION_DAYS
         value: "30"

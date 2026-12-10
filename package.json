@@ -1,14 +1,17 @@
 {
   "dependencies": {
+    "@mozilla/readability": "^0.6.0",
     "dotenv": "^16.4.5",
     "fastify": "^5.2.1",
     "ioredis": "^5.4.1",
+    "jsdom": "^31.0.1",
     "node-cron": "^3.0.3",
     "pg": "^8.13.1",
     "rss-parser": "^3.13.0"
   },
   "description": "Agregador independente (nao oficial) de noticias, videos e redes sobre o Vasco da Gama.",
   "devDependencies": {
+    "@types/jsdom": "^30.0.0",
     "@types/node": "^22.10.0",
     "@types/node-cron": "^3.0.11",
     "@types/pg": "^8.11.10",
@@ -33,6 +36,9 @@
     "retention": "tsx src/ingest/retention.ts",
     "migrate": "tsx src/migrate.ts",
     "seed": "tsx src/seed.ts",
+    "bolao:sync": "tsx src/bolao/sync-cli.ts",
+    "bolao:score": "tsx src/bolao/score-cli.ts",
+    "bolao:check-coverage": "tsx src/bolao/check-coverage.ts",
     "start": "node dist/server.js",
     "test": "vitest run",
     "worker": "node dist/worker.js"

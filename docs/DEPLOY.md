@@ -62,6 +62,26 @@ Backend (API e worker) — ver `.env.example`:
 - `INGEST_TOKEN` (**obrigatório em produção** — sem ele o `POST /ingest`
   recusa tudo com 503; ver seção abaixo). Valor longo e aleatório
   (ex.: `openssl rand -hex 32`), só como variável de ambiente do provedor.
+- `API_FOOTBALL_KEY` (**SUPERSEDED na B2.1** — o sync não a usa
+  mais; mantida no Render sem uso. O cliente fica no código só para
+  o diagnóstico `npm run bolao:check-coverage`, que perdeu o objeto
+  para 2027: o plano gratuito não cobre a temporada 2027 — ver
+  docs/DECISOES.md, B2.1. A chave nunca vai ao repo, ao chat, a logs
+  ou à PR).
+- `BOLAO_API_FOOTBALL_LEAGUE_ID=74`, `BOLAO_API_FOOTBALL_SEASON=2027`
+  (SUPERSEDED na B2.1 — só o diagnóstico `check-coverage` os lê).
+- Envs da FERJ (B2.1, **todos opcionais** — o sync funciona sem
+  nenhum deles; ver `.env.example`):
+  `BOLAO_FERJ_BASE_URL` (padrão `https://www.fferj.com.br`),
+  `BOLAO_FERJ_GENERO` (padrão `MASCULINO`),
+  `BOLAO_FERJ_CAMPEONATO_ID` / `BOLAO_FERJ_SERIE_ID` /
+  `BOLAO_FERJ_CATEGORIA_ID` (ids de filtro da Central de Jogos —
+  desconhecidos para 2027; só preencher quando a FERJ cadastrar o
+  campeonato, em janeiro),
+  `BOLAO_FERJ_COMPETITION` (trecho exato do rótulo da competição —
+  só preencher se a guarda automática falhar quando o rótulo de 2027
+  aparecer),
+  `BOLAO_FERJ_TIMEOUT_MS` (padrão 20000).
 - `DATA_RETENTION_DAYS=30` (opcional; retenção de artigos antigos — ver
   seção abaixo)
 
@@ -95,6 +115,54 @@ Authorization: Bearer <INGEST_TOKEN>
   consegue disparar nada — guarde o token só no agendador e no provedor.
 - Verificação local (Etapa 3.5): log de `ingest-endpoint` (removido do
   repositório na limpeza; curl com e sem token contra o backend local).
+
+## Sincronização do Bolão — POST /bolao/admin/sync (B2.1, FERJ)
+
+O Bolão NÃO usa placar ao vivo nem polling: a carga de jogos e
+resultados é uma sincronização programada DIÁRIA via FERJ (Central
+de Jogos, oficial, gratuita, sem chave nem login — ver
+docs/DECISOES.md, B2.1). O agendador externo é o mesmo modelo do
+`POST /ingest` — 1 chamada por dia, de manhã (ex.: 09:00 BRT, após
+a rodada anterior), com o MESMO `INGEST_TOKEN`:
+
+```
+POST https://<api>/bolao/admin/sync        (alias: POST https://<api>/api/bolao/admin/sync)
+Authorization: Bearer <INGEST_TOKEN>
+# corpo opcional: { "edition_id": "<uuid>", "force": false }
+
+GET https://<api>/bolao/admin/sync/status?edition_id=<uuid>
+Authorization: Bearer <INGEST_TOKEN>
+```
+
+- **Sem token ou token errado → 401 JSON**; **sem `INGEST_TOKEN`
+  configurado → 503** (mesmo padrão do `/ingest`).
+- **Com token válido → 202** com `run_id` + `started_at`; a rodada
+  roda em segundo plano e o resumo fica em `GET .../status`
+  (`last_run` + contagens do banco + uso da FERJ no dia —
+  `ferj_usage_today`).
+- **Sem chave: a FERJ não precisa de chave** (B2.1) — com a página
+  vazia fora da temporada, a rodada completa ok com 0 jogos; em
+  temporada (jan–mar), 0 blocos detectados falha com erro
+  explícito (layout pode ter mudado). Se a FERJ bloquear o
+  acesso (403/429) ou o layout mudar, a rodada termina com erro
+  explícito no `last_run.error`, sem retries agressivos.
+- **Orçamento:** 1 requisição por rodada (a visão do mês, que já
+  traz os placares dos encerrados). Nos dias 1–3 do mês, 2 (mês
+  corrente + anterior). Dia de rodada (6 jogos): 1. Dia sem jogos: 1.
+- **Agendador:** `.github/workflows/bolao-sync.yml` **já está no
+  repositório** (PR #31, merge `2cd7dd4b`, 2026-12-09; cron diário
+  12:00 UTC = 09:00 BRT, secret `INGEST_TOKEN`) — nada a criar
+  manualmente. Alternativa sem Actions: cron-job.org ou qualquer
+  chamador HTTP com o mesmo POST.
+- **Manual/local:** `npm run bolao:sync [-- --force]` (não precisa de
+  chave) imprime o resumo JSON da rodada.
+- **Antes da 1ª sincronização real:** nada a confirmar por chave —
+  a 1ª rodada real é a do workflow diário após o deploy; verificar
+  em `GET /bolao/admin/sync/status` (`last_run.source` deve ser
+  `'ferj'` e `ok` true). Até a tabela detalhada (início de janeiro
+  de 2027), os jogos entram **sem hora** (`kickoff_at` NULL) e o
+  travamento de palpites no apito fica impreciso — as horas chegam
+  pelo próprio sync quando a FERJ publicar, sem código novo.
 
 ## Retenção de dados — DATA_RETENTION_DAYS (Etapa 3.5)
 

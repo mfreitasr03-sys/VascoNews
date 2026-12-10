@@ -15,10 +15,11 @@ Vasco da Gama em um único feed rápido e limpo.
   `clusters`, `article_clusters` (apoio ao agrupamento),
   `users`, `favorites`, `preferences`. Índices por data, fonte e busca
   full-text em português (`tsvector` + GIN). Trigger mantém o `search_vector`.
-- **Ingestão RSS** de 9 fontes verificadas (ver `config/sources.config.json`),
+- **Ingestão RSS** de 10 fontes verificadas (ver `config/sources.config.json`),
   com checagem de `robots.txt` (cache 24h), normalização, dedup por hash da
   URL + similaridade de título (Jaccard, threshold 0,85, janela 48h) e vínculo
-  básico de cluster.
+  básico de cluster. O Netvasco (10ª fonte) entra com filtro de Fonte: só
+  matérias republicadas de GE, X, Lance, UOL ou Gazeta (migration 010).
 - **Ingestão YouTube** via Data API v3 (canais configuráveis; sem
   `YOUTUBE_API_KEY` o ingestor apenas loga `skipped` e não quebra).
 - **Worker agendado** a cada 10 min (`node-cron`, sem depender de cron do SO),
@@ -174,6 +175,36 @@ retenção remove artigos com `published_at` mais antigo que
 - **Nunca** baixar, cortar ou hospedar vídeos; nunca baixar/proxyar
   miniaturas — só a URL como texto. Sempre nome do canal + link original.
 
+## Política Editorial e FAQ
+
+- **Documentos**: `docs/POLITICA-EDITORIAL.md` (política editorial e de
+  republicação, aprovada por Marlon em 2026-12-09) e `docs/FAQ.md`
+  (texto final das 5 perguntas e respostas da seção FAQ do site — a
+  página no app é escopo do front).
+- **Identificação da fonte**: toda resposta pública traz
+  `source: { slug, name }` por artigo/vídeo, mais o link original.
+  O app exibe a fonte em cada card e o "Ler na fonte original".
+- **Retirada imediata** (`db/migrations/007_politica_editorial.sql`,
+  tabela `content_takedowns`): uma retirada ativa esconde o conteúdo
+  do feed, dos clusters, da busca, do detalhe e dos vídeos, invalida o
+  cache das listas e trava a reimportação dele (`skippedTakedown` no
+  resumo da rodada). Registro em `POST /admin/takedowns` (com
+  `INGEST_TOKEN`), auditoria em `GET /admin/takedowns`, revogação em
+  `POST /admin/takedowns/:id/revoke` (o registro continua existindo).
+  A contagem de retiradas ativas está em `GET /ingestion/status`
+  (`takedowns.active`). **Pendência**: o canal de contato para os
+  pedidos de retirada ainda não existe — nenhum endereço foi inventado.
+- **Republicação integral**: colunas `articles.full_text`,
+  `original_author`, `republication_basis` e `republicado_integral`.
+  A API serve o texto completo SOMENTE quando `republicado_integral`
+  é verdadeiro (com base registrada: `autorizacao_documentada`,
+  `licenca` ou `excecao_art46` — exceção legal do art. 46, I, a da
+  Lei 9.610/98). O texto completo é coletado automaticamente ao fim
+  de cada rodada de ingestão (matérias visíveis sem ele, com check
+  de robots.txt; falha graciosa para trecho + link). O registro
+  interno do alerta legal, da correção da base e da decisão de
+  Marlon está em `docs/DECISOES.md`.
+
 ## Arquitetura
 
 ```
@@ -320,11 +351,20 @@ curl localhost:3000/videos/<video_id-do-youtube>
 | GET | `/ingestion/status` | Última coleta por fonte, sucessos/falhas, `last_error` |
 | GET | `/videos` | Vídeos dos canais (relevância ≥ corte). Filtros: `channel`, `category`, `live`, `limit`, cursor |
 | GET | `/videos/:id` | Detalhe de um vídeo (UUID interno ou `video_id` do YouTube) |
+| POST | `/admin/takedowns` | Registra uma retirada (token `INGEST_TOKEN`). Corpo: `content_kind` (`article`/`video`), `url` ou `content_ref`, `requested_by`, `reason?` |
+| GET | `/admin/takedowns` | Lista as retiradas (auditoria; token `INGEST_TOKEN`) |
+| POST | `/admin/takedowns/:id/revoke` | Revoga uma retirada — nova autorização/fundamento (token `INGEST_TOKEN`) |
+| POST | `/bolao/profile` | Cria/atualiza o perfil do Bolão (auth Supabase; corpo: `name`, `phone`, `age_confirmed: true`) |
+| GET | `/bolao/me` | Perfil do próprio usuário (auth Supabase) |
+| GET | `/bolao/me/history` | Histórico de pontos do usuário (auth Supabase; `limit`) |
+| GET | `/bolao/ranking` | Ranking público por edição (`edition_id` obrigatório; `limit`). Sem e-mail/telefone |
 
 As rotas `/api/articles`, `/api/articles/:id`, `/api/sources`,
 `/api/categories`, `/api/feed` e `/api/clusters/:id` são aliases das mesmas
-rotas. Todas as respostas trazem o header `X-Vasco-News-Disclaimer` e só
-incluem título, trecho curto, miniatura, fonte, data e link original.
+rotas. As rotas do Bolão também têm aliases `/api/bolao/*`. Todas as respostas trazem o header `X-Vasco-News-Disclaimer` e só
+incluem título, trecho curto, miniatura, fonte, data e link original —
+exceto o artigo republicado integralmente, que inclui o texto completo
+com origem, autor e base (ver Política Editorial).
 Desde a Etapa 3 a API responde CORS (`Access-Control-Allow-Origin: *`,
 `GET, OPTIONS`) para o PWA poder consumir a API de outra origem.
 

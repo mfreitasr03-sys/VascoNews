@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Fixture modelada no feed real do Netvasco (https://www.netvasco.com.br/news/rss.xml,
+     verificado ao vivo em 2026-12-09): canal "NETVASCO - Últimas Notícias",
+     cada item com corpo em CDATA terminando em "Fonte: <nome>".
+     5 itens: GE (entra), X jornalista (entra, com autor), NETVASCO
+     (descarta), sem marcador (descarta), Jogada10 (descarta — fora da
+     allow-list, mesmo sendo fonte direta do Vasco News). -->
+<rss version="2.0">
+  <channel>
+    <title>NETVASCO - Últimas Notícias</title>
+    <link>https://www.netvasco.com.br/</link>
+    <description>Site de clube número 1 do Brasil</description>
+    <language>pt-br</language>
+    <item>
+      <pubDate>Tue, 09 Dec 2026 10:32:00 -0300</pubDate>
+      <title>Alvos do Vasco, Kaio César e Mosquera são o 2º e o 3º jogadores com mais dribles certos na temporada</title>
+      <link>https://www.netvasco.com.br/n/398030/alvos-do-vasco-kaio-cesar-e-mosquera-sao-o-2-e-o-3-jogadores-com-mais-dribles-certos-na-temporada</link>
+      <guid>https://www.netvasco.com.br/n/398030/alvos-do-vasco-kaio-cesar-e-mosquera-sao-o-2-e-o-3-jogadores-com-mais-dribles-certos-na-temporada</guid>
+      <description><![CDATA[Os alvos do Vasco para 2027 estão entre os maiores dribladores da temporada. Kaio César e Mosquera ocupam a 2ª e a 3ª posições do ranking, atrás apenas de Andrés Gómez. A diretoria vascaína monitora os dois nomes para reforçar o elenco, e a expectativa é de avanço nas negociações nas próximas semanas, com o clube buscando fechar os reforços antes da pré-temporada.<BR><BR>Fonte: ge]]></description>
+    </item>
+    <item>
+      <pubDate>Tue, 09 Dec 2026 09:26:00 -0300</pubDate>
+      <title>Vasco recusa segunda proposta do Arsenal por Breno Sales</title>
+      <link>https://www.netvasco.com.br/n/398025/vasco-recusa-segunda-proposta-do-arsenal-por-breno-sales</link>
+      <guid>https://www.netvasco.com.br/n/398025/vasco-recusa-segunda-proposta-do-arsenal-por-breno-sales</guid>
+      <description><![CDATA[O Vasco recusou a segunda proposta do Arsenal por Breno Sales, que chegou a 12 milhões de euros fixos. O clube entende que o valor ainda está abaixo do esperado pelo jovem atacante e só vai negociar por uma oferta considerada irrecusável. A expectativa é de que propostas melhores cheguem em breve, com outros clubes europeus também de olho no jogador.<BR><BR>Fonte: X do jornalista Gustavo Cunha/Colina 1927]]></description>
+    </item>
+    <item>
+      <pubDate>Tue, 09 Dec 2026 08:15:00 -0300</pubDate>
+      <title>Judô: Vascaínos fecham os Jogos Sul-Americanos Escolares com 1 ouro e 1 prata</title>
+      <link>https://www.netvasco.com.br/n/398020/judo-vascainos-fecham-os-jogos-sul-americanos-escolares-com-1-ouro-e-1-prata</link>
+      <guid>https://www.netvasco.com.br/n/398020/judo-vascainos-fecham-os-jogos-sul-americanos-escolares-com-1-ouro-e-1-prata</guid>
+      <description><![CDATA[Os judocas vascaínos fecharam a participação nos Jogos Sul-Americanos Escolares com uma medalha de ouro e uma de prata. O coordenador Fabrício Amorelli elogiou o desempenho da equipe e destacou o trabalho de base do clube, que segue revelando talentos para as categorias de base e para a seleção brasileira.<BR><BR>Fonte: NETVASCO]]></description>
+    </item>
+    <item>
+      <pubDate>Tue, 09 Dec 2026 07:40:00 -0300</pubDate>
+      <title>Confira os jogos do Vasco na história em 9 de dezembro</title>
+      <link>https://www.netvasco.com.br/n/398015/confira-os-jogos-do-vasco-na-historia-em-9-de-dezembro</link>
+      <guid>https://www.netvasco.com.br/n/398015/confira-os-jogos-do-vasco-na-historia-em-9-de-dezembro</guid>
+      <description><![CDATA[Nesta data, em anos diferentes, o Vasco disputou partidas marcantes por campeonatos nacionais e internacionais. Relembre os jogos, os placares e os heróis de cada uma dessas partidas que fazem parte da rica história do clube de São Januário.]]></description>
+    </item>
+    <item>
+      <pubDate>Tue, 09 Dec 2026 06:05:00 -0300</pubDate>
+      <title>Cruzeiro aceita proposta de 8 milhões de euros por Fabrício Bruno; Vasco precisa agora chegar a acordo com o jogador</title>
+      <link>https://www.netvasco.com.br/n/398010/cruzeiro-aceita-proposta-de-8-milhoes-de-euros-por-fabricio-bruno</link>
+      <guid>https://www.netvasco.com.br/n/398010/cruzeiro-aceita-proposta-de-8-milhoes-de-euros-por-fabricio-bruno</guid>
+      <description><![CDATA[O Cruzeiro aceitou a proposta de 8 milhões de euros por Fabrício Bruno. Agora o Vasco precisa chegar a um acordo com o jogador para fechar a contratação do zagueiro, que é um dos nomes mais desejados pela diretoria para reforçar a defesa na próxima temporada.<BR><BR>Fonte: Jogada10]]></description>
+    </item>
+  </channel>
+</rss>
