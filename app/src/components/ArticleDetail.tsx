@@ -8,7 +8,7 @@ import { ArticleFullText } from './ArticleFullText';
 // cluster (PublicArticle não tem cluster_id). Por isso o detalhe aqui é
 // do artigo em si, reutilizando o ArticleFullText da Etapa 3.8: com
 // full_text, o botão "Ler matéria completa"; sem ele, o fallback
-// "Texto completo não disponível para esta matéria." + trecho + link.
+// "Texto completo não disponível para esta matéria." + trecho.
 // Isso cobre também artigos sem cluster (ex.: sem full_text, fora do
 // /feed), que o detalhe de cluster nunca alcançaria.
 export function ArticleDetail({
@@ -40,7 +40,6 @@ export function ArticleDetail({
       <p className="detail-item-meta">{article.source.name}</p>
       <ArticleFullText
         articleId={article.id}
-        url={article.url}
         sourceName={article.source.name}
         publishedAt={article.published_at}
         excerpt={article.excerpt}

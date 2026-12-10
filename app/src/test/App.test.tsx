@@ -41,10 +41,14 @@ describe('App', () => {
         screen.getByText('Projeto independente, sem vínculo oficial com o Vasco.'),
       ).toBeInTheDocument();
     });
-    // Dois selos "Publicidade": Sócio Torcedor + espaço reservado.
-    expect(screen.getAllByText('Publicidade')).toHaveLength(2);
-    expect(screen.getByRole('link', { name: 'QUERO SER SÓCIO' })).toBeInTheDocument();
+    // Um selo "Publicidade": só o espaço reservado (o card do Sócio
+    // Gigante saiu da home na Etapa 3.8d; a foto da torcida abre a home).
+    expect(screen.getAllByText('Publicidade')).toHaveLength(1);
+    expect(
+      screen.queryByRole('link', { name: 'QUERO SER SÓCIO' }),
+    ).not.toBeInTheDocument();
     expect(screen.getByText('Espaço reservado')).toBeInTheDocument();
+    expect(screen.getByText('A torcida no estádio')).toBeInTheDocument();
     // Sem botão/portão: o feed já está na home.
     expect(
       screen.queryByRole('button', { name: 'Ver feed completo' }),
@@ -188,9 +192,8 @@ describe('App', () => {
       ).toBeInTheDocument();
     });
     expect(screen.getByText('Trecho curto da matéria.')).toBeInTheDocument();
-    expect(
-      screen.getByRole('link', { name: 'Ler na fonte original' }),
-    ).toBeInTheDocument();
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.queryByText('Ler na fonte original')).not.toBeInTheDocument();
   });
 });
 

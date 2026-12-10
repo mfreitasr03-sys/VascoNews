@@ -34,18 +34,7 @@ export function ClusterCard({ cluster, isFavorite, onToggleFavorite, onOpen }: P
             onError={() => setImgBroken(true)}
           />
         </button>
-      ) : (
-        <button
-          type="button"
-          className="card-thumb-btn"
-          onClick={() => onOpen(cluster)}
-          aria-label={`Abrir detalhe: ${cluster.title}`}
-        >
-          <div className="card-thumb-fallback" aria-hidden="true">
-            <span>{categoryLabel(cluster.primary_category)}</span>
-          </div>
-        </button>
-      )}
+      ) : null}
       <div className="card-body">
         <div className="card-meta">
           <span className="chip chip-category">{categoryLabel(cluster.primary_category)}</span>
@@ -70,16 +59,6 @@ export function ClusterCard({ cluster, isFavorite, onToggleFavorite, onOpen }: P
           {otherSources > 0 && ` + ${otherSources} ${otherSources === 1 ? 'fonte' : 'fontes'}`}
         </p>
         <div className="card-actions">
-          {rep?.url && (
-            <a
-              className="btn btn-primary"
-              href={rep.url}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Ler na fonte
-            </a>
-          )}
           <button
             type="button"
             className={`btn btn-ghost ${isFavorite ? 'is-fav' : ''}`}

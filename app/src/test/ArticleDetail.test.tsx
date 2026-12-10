@@ -66,7 +66,7 @@ describe('ArticleDetail', () => {
     expect(screen.getByText('Trecho curto da matéria.')).toBeInTheDocument();
   });
 
-  it('sem full_text, mantém trecho + link e avisa que o texto completo não está disponível', async () => {
+  it('sem full_text, mantém só o trecho e avisa que o texto completo não está disponível', async () => {
     vi.stubGlobal(
       'fetch',
       mockFetchJson({ ...fullDetail, full_text: null, original_author: null }),
@@ -79,8 +79,7 @@ describe('ArticleDetail', () => {
       ).toBeInTheDocument();
     });
     expect(screen.getByText('Trecho curto da matéria.')).toBeInTheDocument();
-    expect(
-      screen.getByRole('link', { name: 'Ler na fonte original' }),
-    ).toBeInTheDocument();
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.queryByText('Ler na fonte original')).not.toBeInTheDocument();
   });
 });

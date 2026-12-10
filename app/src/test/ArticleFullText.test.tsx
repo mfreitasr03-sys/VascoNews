@@ -4,7 +4,6 @@ import { ArticleFullText } from '../components/ArticleFullText';
 
 const props = {
   articleId: 'a1',
-  url: 'https://exemplo.com/a1',
   sourceName: 'Vasco Notícias',
   publishedAt: '2026-12-09T12:26:19.000Z',
   excerpt: 'Trecho curto da matéria.',
@@ -39,7 +38,7 @@ describe('ArticleFullText', () => {
     vi.unstubAllGlobals();
   });
 
-  it('começa com o trecho e o link, sem buscar o texto completo', () => {
+  it('começa com o trecho, sem link para a fonte, sem buscar o texto completo', () => {
     const fetchMock = mockFetchJson({});
     vi.stubGlobal('fetch', fetchMock);
     render(<ArticleFullText {...props} />);
@@ -47,9 +46,8 @@ describe('ArticleFullText', () => {
     expect(
       screen.getByRole('button', { name: 'Ler matéria completa' }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole('link', { name: 'Ler na fonte original' }),
-    ).toHaveAttribute('href', 'https://exemplo.com/a1');
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.queryByText('Ler na fonte original')).not.toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -68,11 +66,12 @@ describe('ArticleFullText', () => {
     expect(screen.getByText('Por Altair Alves')).toBeInTheDocument();
     expect(screen.getByText(/Texto integral de Vasco Notícias/)).toBeInTheDocument();
     expect(screen.queryByText('Trecho curto da matéria.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Fechar matéria' }));
     expect(screen.getByText('Trecho curto da matéria.')).toBeInTheDocument();
   });
 
-  it('sem full_text, mantém trecho + link e avisa que o texto completo não está disponível', async () => {
+  it('sem full_text, mantém só o trecho e avisa que o texto completo não está disponível', async () => {
     vi.stubGlobal(
       'fetch',
       mockFetchJson({ ...fullArticle, full_text: null, original_author: null }),
@@ -85,9 +84,8 @@ describe('ArticleFullText', () => {
       ).toBeInTheDocument();
     });
     expect(screen.getByText('Trecho curto da matéria.')).toBeInTheDocument();
-    expect(
-      screen.getByRole('link', { name: 'Ler na fonte original' }),
-    ).toBeInTheDocument();
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.queryByText('Ler na fonte original')).not.toBeInTheDocument();
   });
 
   it('sem autor, exibe o texto sem byline', async () => {

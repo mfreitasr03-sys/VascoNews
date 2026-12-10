@@ -4,9 +4,10 @@ import { formatFullDate } from '../lib/format';
 
 // Matéria completa (Etapa 3.8): no detalhe do cluster, cada artigo pode ser
 // lido na íntegra quando o backend coletou o texto (GET /articles/:id com
-// full_text). Sem full_text, fica como antes: trecho + link para a fonte.
+// full_text). Sem full_text, fica só o trecho — não há link para a fonte
+// original (removido na Etapa 3.8d, por decisão do Marlon).
 // O texto é exibido como veio da fonte, com crédito obrigatório (autor +
-// fonte + link) — base art. 46, I, a (Lei 9.610/98). Nada é reescrito aqui.
+// fonte) — base art. 46, I, a (Lei 9.610/98). Nada é reescrito aqui.
 type State =
   | { status: 'idle' }
   | { status: 'loading' }
@@ -23,13 +24,11 @@ function splitParagraphs(text: string): string[] {
 
 export function ArticleFullText({
   articleId,
-  url,
   sourceName,
   publishedAt,
   excerpt,
 }: {
   articleId: string;
-  url: string;
   sourceName: string;
   publishedAt: string | null;
   excerpt: string | null;
@@ -78,14 +77,6 @@ export function ArticleFullText({
           independente, sem vínculo oficial com o Vasco.
         </p>
         <div className="article-full-actions">
-          <a
-            className="btn btn-primary"
-            href={url}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Ler na fonte original
-          </a>
           <button type="button" className="btn btn-ghost" onClick={close}>
             Fechar matéria
           </button>
@@ -123,14 +114,6 @@ export function ArticleFullText({
             {state.status === 'error' ? 'Tentar novamente' : 'Ler matéria completa'}
           </button>
         ) : null}
-        <a
-          className="btn btn-primary"
-          href={url}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          Ler na fonte original
-        </a>
       </div>
     </div>
   );

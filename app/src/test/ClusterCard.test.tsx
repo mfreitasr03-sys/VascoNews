@@ -43,14 +43,31 @@ describe('ClusterCard', () => {
     expect(screen.getByText(/Vasco Notícias \+ 1 fonte/)).toBeInTheDocument();
   });
 
-  it('o link "Ler na fonte" aponta para a URL do representante', () => {
+  it('não há link para a fonte original', () => {
     render(
       <ClusterCard cluster={cluster} isFavorite={false} onToggleFavorite={() => {}} onOpen={() => {}} />,
     );
-    const link = screen.getByRole('link', { name: 'Ler na fonte' });
-    expect(link).toHaveAttribute('href', 'https://exemplo.com/a1');
-    expect(link).toHaveAttribute('target', '_blank');
-    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.queryByText('Ler na fonte')).not.toBeInTheDocument();
+  });
+
+  it('sem foto, não renderiza área de imagem — só o texto da chamada', () => {
+    const noPhoto: ClusterCardData = {
+      ...cluster,
+      representative: { ...cluster.representative, image_url: null },
+    };
+    render(
+      <ClusterCard cluster={noPhoto} isFavorite={false} onToggleFavorite={() => {}} onOpen={() => {}} />,
+    );
+    expect(document.querySelector('img')).toBeNull();
+    expect(document.querySelector('.card-thumb-fallback')).toBeNull();
+    expect(
+      screen.queryByRole('button', {
+        name: 'Abrir detalhe: Vasco vence e respira no Brasileiro',
+      }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Vasco vence e respira/ })).toBeInTheDocument();
+    expect(screen.getByText('Com gol no fim, o Vasco venceu e subiu na tabela.')).toBeInTheDocument();
   });
 
   it('a miniatura usa lazy loading', () => {
