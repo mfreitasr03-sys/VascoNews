@@ -1467,3 +1467,84 @@ após o deploy (`GET /bolao/admin/sync/status` — `last_run.source`
 deve ser `'ferj'` e `ok` true); horários da tabela detalhada
 (início de janeiro de 2027) chegam pelo próprio sync (preenchimento
 de hora), sem código novo.
+
+## Bolão — etapa B3 (back): palpites (sem migration nova)
+
+**Escopo (autorização de Marlon, 2026-12-10 ~01:36 -03):** só o
+backend de palpites — `POST /bolao/predictions` e
+`GET /bolao/predictions` (ambos também sob `/api/`), em
+`src/server.ts`. Telas de palpite são front (outro chat) e usam
+estes endpoints. NADA de B4 (apuração) nesta etapa.
+
+**Sem migration nova:** o schema da B0 já cobre tudo —
+`bolao_predictions` com `UNIQUE (user_id, match_id)`, `home_score` /
+`away_score` com CHECK `>= 0`, `locked_at` e `updated_at`; e o
+`kickoff_at` já é anulável desde a migration 014 (B2.1). Não foi
+criada migration 015.
+
+**Palpite = só o placar** (`home_score` x `away_score`, inteiros
+JSON `>= 0` nos dois lados; `0x0` vale; string, decimal, negativo
+ou ausente → 400). **Sem autor do gol** (decisão de Marlon,
+2026-12-09 ~21:41 -03): o corpo NÃO aceita `scorer_player_id` —
+valor não-nulo → 400 (`null` explícito é aceito como ausência) — e
+nada de artilheiro é lido nem gravado. `locked_at` continua NULL:
+a trava é verificada na hora da escrita, não por flag; a B4 o
+preencherá ao apurar.
+
+**Upsert (1 palpite por usuário por jogo):** `INSERT ... ON
+CONFLICT (user_id, match_id) DO UPDATE` — criar e alterar são o
+mesmo endpoint, sempre 200, com `created: true/false` na resposta
+(`(xmax = 0)` distingue inserido de atualizado). Alterar antes do
+apito é permitido e esperado (o usuário pode corrigir o palpite);
+depois do apito, nem criar nem alterar.
+
+**Trava no apito inicial (D3) — 409:** jogo `finished` ou
+`cancelled`, jogo com resultado registrado (placar não-nulo, mesmo
+com status `scheduled` — cinto + suspensório) ou `kickoff_at` no
+passado. A verificação é feita DENTRO do handler, antes de
+qualquer escrita, com o `now` da requisição.
+
+**DECISÃO — kickoff_at NULL (resolve a pendência da B2.1):** os 6
+jogos da semente têm `kickoff_at` NULL (a FERJ só publica a hora
+na tabela detalhada de janeiro de 2027). Enquanto a hora for NULL,
+a trava por horário NÃO pode ser aplicada e o palpite fica ABERTO
+— não se inventa hora nem se trava pela data da rodada
+(`kickoff_date`). Quando o sync FERJ preencher `kickoff_at`, a
+trava passa a valer automaticamente, sem código novo. Risco
+assumido e registrado: até janeiro, um palpite pode entrar depois
+do apito real de um jogo cuja hora ainda não foi publicada; a
+mitigação é o próprio sync diário preencher a hora assim que a
+FERJ publicar (e, na B4, só apurar palpites com `updated_at`
+anterior ao `kickoff_at` quando ele existir — a decidir na B4).
+
+**Pré-requisito — perfil completo (D1/D6):** sem linha em `users`,
+o POST responde 409 pedindo o cadastro (nome, telefone e 18+) —
+nunca se cria usuário implícito pelo palpite. Se o perfil for
+apagado entre a checagem e o INSERT, o FK `user_id` (PG 23503)
+vira o mesmo 409 (mesmo padrão da corrida 23505 da B1).
+
+**Códigos:** 401 sem token/inválido, 503 sem `SUPABASE_URL` /
+`SUPABASE_ANON_KEY` (via `requireBolaoAuth`, mesmo padrão da B1);
+400 placar inválido, `match_id` malformado, scorer no corpo ou
+filtro malformado; 404 jogo inexistente (UUID válido sem linha);
+409 jogo travado ou perfil incompleto. O `match_id` de um jogo de
+outra edição funciona normalmente (o jogo carrega a edição); o
+`edition_id` do GET filtra pela edição do jogo, não do palpite.
+Isolamento no caminho Fastify: TODA query filtra `user_id = sub`
+(o pool conecta como `postgres` e bypassa o RLS — mesmo padrão da
+B1); o GET nunca devolve palpite de terceiros.
+
+**Resposta:** `{ prediction, created }` no POST;
+`{ predictions: [...] }` no GET (limite padrão 100, máx. 100),
+cada palpite com o jogo embutido (`match: { id, edition_id,
+round, home_team, away_team, kickoff_at, kickoff_date, venue,
+status, home_score, away_score }`) — `kickoff_date` só a data
+(AAAA-MM-DD); `kickoff_at` ISO. NUNCA e-mail/telefone na resposta.
+
+**Testes em `test/bolao-b3.test.ts` (14 testes (a)–(n): criação,
+upsert, trava pós-kickoff, finalizado/cancelado/com resultado,
+kickoff NULL aberto, placar inválido, jogo inexistente, sem token,
+sem perfil, scorer → 400, GET só os meus + filtros, dois usuários
+no mesmo jogo, 503, alias `/api/`).** Padrão de `bolao-b1.test.ts`
+(verificador stubado via `setAuthVerifier`, migrations 001–014
+aplicadas, `DATABASE_URL` exportado).

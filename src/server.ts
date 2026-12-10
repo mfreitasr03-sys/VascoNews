@@ -1875,6 +1875,332 @@ async function handleBolaoSyncStatus(request: FastifyRequest, reply: FastifyRepl
 app.get('/bolao/admin/sync/status', handleBolaoSyncStatus);
 app.get('/api/bolao/admin/sync/status', handleBolaoSyncStatus);
 
+// ---------------------------------------------------------------------------
+// Bolão — etapa B3 (back): palpites (SEM migration nova — o schema
+// da B0 já cobre: bolao_predictions com unique(user_id, match_id),
+// home_score/away_score, locked_at e updated_at; kickoff_at
+// anulável desde a migration 014).
+//
+//   POST /bolao/predictions (auth) cria OU ALTERA o palpite do
+//                            usuário no jogo (upsert pelo
+//                            unique(user_id, match_id) — um palpite
+//                            por usuário por jogo, desde a B0).
+//   GET  /bolao/predictions (auth) lista SÓ os palpites do próprio
+//                            usuário, com filtro opcional por
+//                            match_id e/ou edition_id.
+//
+// Palpite = SÓ o placar (home_score x away_score, inteiros >= 0).
+// Sem autor do gol: não há bônus de artilheiro (retirado por
+// decisão de Marlon, 2026-12-09 ~21:41 -03) — o corpo NÃO aceita
+// scorer_player_id (400 se vier não-nulo) e nada de artilheiro é
+// lido nem gravado.
+//
+// Trava no apito inicial (D3): depois do kickoff não se cria nem
+// se altera palpite — 409. Travado também quando o jogo está
+// finalizado/cancelado ou já tem resultado registrado. A trava é
+// verificada na hora da escrita (não há flag): locked_at continua
+// NULL — a B4 o preencherá ao apurar (ver docs/DECISOES.md).
+//
+// DECISÃO (kickoff_at NULL): os 6 jogos da semente têm kickoff_at
+// NULL (a FERJ só publica a hora na tabela detalhada de janeiro de
+// 2027 — ver B2.1). Enquanto a hora for NULL, a trava por horário
+// NÃO pode ser aplicada e o palpite fica aberto — não se inventa
+// hora nem se trava pela data da rodada. Quando o sync FERJ
+// preencher kickoff_at, a trava passa a valer. Ver docs/DECISOES.md
+// (B3).
+//
+// Pré-requisito: o usuário precisa ter o perfil completo
+// (POST /bolao/profile — D1/D6). Sem linha em users, o palpite
+// responde 409 pedindo o cadastro — nunca se cria usuário implícito
+// pelo palpite (o cadastro com nome/telefone/18+ é o único caminho).
+//
+// Códigos: 401 sem token/inválido, 503 sem SUPABASE_URL/ANON_KEY
+// (via requireBolaoAuth, mesmo padrão da B1); 400 placar inválido,
+// match_id malformado, scorer no corpo ou filtro malformado; 404
+// jogo inexistente; 409 jogo travado ou perfil incompleto.
+// ---------------------------------------------------------------------------
+
+interface BolaoPredictionMatchRow {
+  id: string;
+  edition_id: string;
+  round: number;
+  home_team: string;
+  away_team: string;
+  kickoff_at: string | Date | null;
+  kickoff_date: string | Date | null;
+  venue: string | null;
+  status: string;
+  home_score: number | null;
+  away_score: number | null;
+}
+
+interface BolaoPredictionRow {
+  id: string;
+  user_id: string;
+  match_id: string;
+  home_score: number;
+  away_score: number;
+  locked_at: string | Date | null;
+  created_at: string | Date;
+  updated_at: string | Date;
+}
+
+interface BolaoPredictionPublic {
+  id: string;
+  user_id: string;
+  match_id: string;
+  home_score: number;
+  away_score: number;
+  locked_at: string | null;
+  created_at: string;
+  updated_at: string;
+  match: {
+    id: string;
+    edition_id: string;
+    round: number;
+    home_team: string;
+    away_team: string;
+    kickoff_at: string | null;
+    kickoff_date: string | null;
+    venue: string | null;
+    status: string;
+    home_score: number | null;
+    away_score: number | null;
+  };
+}
+
+// O pg devolve TIMESTAMPTZ/DATE como Date; a resposta pública usa
+// string ISO (kickoff_date só a data, AAAA-MM-DD).
+function toIso(value: string | Date | null): string | null {
+  if (value === null) return null;
+  return value instanceof Date ? value.toISOString() : value;
+}
+
+function toDateOnly(value: string | Date | null): string | null {
+  if (value === null) return null;
+  return (value instanceof Date ? value.toISOString() : value).slice(0, 10);
+}
+
+function toPublicPrediction(
+  row: BolaoPredictionRow,
+  match: BolaoPredictionMatchRow,
+): BolaoPredictionPublic {
+  return {
+    id: row.id,
+    user_id: row.user_id,
+    match_id: row.match_id,
+    home_score: row.home_score,
+    away_score: row.away_score,
+    locked_at: toIso(row.locked_at),
+    created_at: toIso(row.created_at) ?? '',
+    updated_at: toIso(row.updated_at) ?? '',
+    match: {
+      id: match.id,
+      edition_id: match.edition_id,
+      round: match.round,
+      home_team: match.home_team,
+      away_team: match.away_team,
+      kickoff_at: toIso(match.kickoff_at),
+      kickoff_date: toDateOnly(match.kickoff_date),
+      venue: match.venue,
+      status: match.status,
+      home_score: match.home_score,
+      away_score: match.away_score,
+    },
+  };
+}
+
+// Placar válido: número JSON inteiro >= 0 nos dois lados. String
+// ("2"), decimal (2.5), negativo ou ausente → 400. Sem teto
+// inventado: o CHECK do schema só exige >= 0.
+function isValidBolaoScore(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+// Trava no apito: devolve o motivo do bloqueio ou null quando o
+// palpite ainda pode ser criado/alterado. Ordem: resultado/status
+// primeiro (não dependem do relógio), depois o horário. kickoff_at
+// NULL = sem hora conhecida = aberto (decisão B3 documentada acima).
+function bolaoPredictionLockReason(
+  match: BolaoPredictionMatchRow,
+  now: Date,
+): string | null {
+  if (match.status === 'finished' || match.status === 'cancelled') {
+    return 'jogo finalizado ou cancelado';
+  }
+  if (match.home_score !== null || match.away_score !== null) {
+    return 'jogo com resultado registrado';
+  }
+  if (match.kickoff_at !== null && new Date(match.kickoff_at).getTime() <= now.getTime()) {
+    return 'apito inicial ja passou';
+  }
+  return null;
+}
+
+async function handleBolaoCreatePrediction(request: FastifyRequest, reply: FastifyReply) {
+  const user = await requireBolaoAuth(request, reply);
+  if (!user) return;
+  const body = (request.body ?? {}) as Record<string, unknown>;
+  const matchId = typeof body.match_id === 'string' ? body.match_id : '';
+  if (!matchId || !UUID_RE.test(matchId)) {
+    return reply.code(400).send({ error: 'match_id obrigatorio (UUID valido)' });
+  }
+  if (!isValidBolaoScore(body.home_score) || !isValidBolaoScore(body.away_score)) {
+    return reply.code(400).send({ error: 'placar invalido (inteiros >= 0 nos dois lados)' });
+  }
+  // Sem autor do gol (decisão de Marlon, 2026-12-09 ~21:41 -03):
+  // palpite é só o placar. null explícito é aceito (ausência); um
+  // valor qualquer é erro claro em vez de perda silenciosa de dado.
+  if (body.scorer_player_id !== undefined && body.scorer_player_id !== null) {
+    return reply.code(400).send({ error: 'palpite sem autor do gol (somente placar)' });
+  }
+  const homeScore = body.home_score;
+  const awayScore = body.away_score;
+  try {
+    const { rows: matchRows } = await pool.query<BolaoPredictionMatchRow>(
+      `SELECT id, edition_id, round, home_team, away_team, kickoff_at, kickoff_date,
+              venue, status, home_score, away_score
+         FROM bolao_matches WHERE id = $1`,
+      [matchId],
+    );
+    const match = matchRows[0];
+    if (!match) return reply.code(404).send({ error: 'jogo nao encontrado' });
+    const lockReason = bolaoPredictionLockReason(match, new Date());
+    if (lockReason) {
+      return reply.code(409).send({ error: `palpite travado: ${lockReason}` });
+    }
+    // Pré-requisito D1/D6: perfil completo. Sem linha em users, 409
+    // pedindo o cadastro — nunca criar usuário implícito aqui.
+    const { rows: profileRows } = await pool.query<{ id: string }>(
+      'SELECT id FROM users WHERE id = $1',
+      [user.id],
+    );
+    if (profileRows.length === 0) {
+      return reply.code(409).send({
+        error: 'complete o cadastro (nome, telefone e 18+) antes de palpitar',
+      });
+    }
+    // Upsert: um palpite por usuário por jogo (unique(user_id,
+    // match_id) da B0). (xmax = 0) distingue criado de alterado:
+    // INSERT deixa xmax = 0; o DO UPDATE marca xmax com o xid da
+    // transação corrente. A resposta diz qual dos dois aconteceu.
+    const { rows } = await pool.query<BolaoPredictionRow & { created: boolean }>(
+      `INSERT INTO bolao_predictions (user_id, match_id, home_score, away_score)
+         VALUES ($1, $2, $3, $4)
+       ON CONFLICT (user_id, match_id) DO UPDATE SET
+         home_score = EXCLUDED.home_score,
+         away_score = EXCLUDED.away_score,
+         updated_at = now()
+       RETURNING id, user_id, match_id, home_score, away_score, locked_at,
+                 created_at, updated_at, (xmax = 0) AS created`,
+      [user.id, match.id, homeScore, awayScore],
+    );
+    const row = rows[0];
+    return { prediction: toPublicPrediction(row, match), created: row.created };
+  } catch (err) {
+    const pgCode = (err as { code?: unknown } | null | undefined)?.code;
+    // Corrida: o perfil foi apagado entre a checagem e o INSERT —
+    // o FK user_id (23503) vira o mesmo 409 do pré-cheque.
+    if (pgCode === '23503') {
+      return reply.code(409).send({
+        error: 'complete o cadastro (nome, telefone e 18+) antes de palpitar',
+      });
+    }
+    request.log.error({ err, msg: 'bolao_prediction_error' });
+    return reply.code(500).send({ error: 'falha ao salvar palpite' });
+  }
+}
+
+app.post('/bolao/predictions', handleBolaoCreatePrediction);
+app.post('/api/bolao/predictions', handleBolaoCreatePrediction);
+
+async function handleBolaoListPredictions(request: FastifyRequest, reply: FastifyReply) {
+  const user = await requireBolaoAuth(request, reply);
+  if (!user) return;
+  const query = request.query as Record<string, string | undefined>;
+  const matchId = query.match_id;
+  const editionId = query.edition_id;
+  if (matchId && !UUID_RE.test(matchId)) {
+    return reply.code(400).send({ error: 'match_id deve ser um UUID valido' });
+  }
+  if (editionId && !UUID_RE.test(editionId)) {
+    return reply.code(400).send({ error: 'edition_id deve ser um UUID valido' });
+  }
+  const limit = Math.min(Math.max(Number.parseInt(query.limit ?? '100', 10) || 100, 1), 100);
+  const conditions = ['p.user_id = $1'];
+  const params: unknown[] = [user.id];
+  if (matchId) {
+    params.push(matchId);
+    conditions.push(`p.match_id = $${params.length}`);
+  }
+  if (editionId) {
+    params.push(editionId);
+    conditions.push(`m.edition_id = $${params.length}`);
+  }
+  params.push(limit);
+  const { rows } = await pool.query<
+    BolaoPredictionRow & {
+      m_id: string;
+      m_edition_id: string;
+      m_round: number;
+      m_home_team: string;
+      m_away_team: string;
+      m_kickoff_at: string | Date | null;
+      m_kickoff_date: string | Date | null;
+      m_venue: string | null;
+      m_status: string;
+      m_home_score: number | null;
+      m_away_score: number | null;
+    }
+  >(
+    `SELECT p.id, p.user_id, p.match_id, p.home_score, p.away_score, p.locked_at,
+            p.created_at, p.updated_at,
+            m.id AS m_id, m.edition_id AS m_edition_id, m.round AS m_round,
+            m.home_team AS m_home_team, m.away_team AS m_away_team,
+            m.kickoff_at AS m_kickoff_at, m.kickoff_date AS m_kickoff_date,
+            m.venue AS m_venue, m.status AS m_status,
+            m.home_score AS m_home_score, m.away_score AS m_away_score
+       FROM bolao_predictions p
+       JOIN bolao_matches m ON m.id = p.match_id
+      WHERE ${conditions.join(' AND ')}
+      ORDER BY m.kickoff_at ASC NULLS LAST, m.kickoff_date ASC NULLS LAST, p.match_id ASC
+      LIMIT $${params.length}`,
+    params,
+  );
+  return {
+    predictions: rows.map((r) =>
+      toPublicPrediction(
+        {
+          id: r.id,
+          user_id: r.user_id,
+          match_id: r.match_id,
+          home_score: r.home_score,
+          away_score: r.away_score,
+          locked_at: r.locked_at,
+          created_at: r.created_at,
+          updated_at: r.updated_at,
+        },
+        {
+          id: r.m_id,
+          edition_id: r.m_edition_id,
+          round: r.m_round,
+          home_team: r.m_home_team,
+          away_team: r.m_away_team,
+          kickoff_at: r.m_kickoff_at,
+          kickoff_date: r.m_kickoff_date,
+          venue: r.m_venue,
+          status: r.m_status,
+          home_score: r.m_home_score,
+          away_score: r.m_away_score,
+        },
+      ),
+    ),
+  };
+}
+
+app.get('/bolao/predictions', handleBolaoListPredictions);
+app.get('/api/bolao/predictions', handleBolaoListPredictions);
+
 /**
  * Sobe o servidor (PR E): escuta a porta PRIMEIRO e só depois dispara
  * os backfills (classificação + clusters singleton) em segundo plano.
