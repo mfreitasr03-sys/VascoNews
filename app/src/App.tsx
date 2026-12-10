@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { ClusterCard } from './types';
+import type { ClusterCard, PublicArticle } from './types';
 import { loadFavorites, loadTheme, saveTheme, toggleFavorite, type Theme } from './lib/storage';
 import { FeedPage } from './pages/FeedPage';
 import { VideosPage } from './pages/VideosPage';
@@ -7,6 +7,7 @@ import { SearchPage } from './pages/SearchPage';
 import { FavoritesPage } from './pages/FavoritesPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { ClusterDetail } from './components/ClusterDetail';
+import { ArticleDetail } from './components/ArticleDetail';
 import { HomeView } from './components/HomeView';
 
 // Etapa 3.7: a aba 'Vídeos' substitui a 'Em alta' (🔥) na barra inferior.
@@ -35,6 +36,9 @@ export function App() {
     () => new Set(loadFavorites().map((f) => f.id)),
   );
   const [selected, setSelected] = useState<ClusterCard | null>(null);
+  // Etapa 3.8b: artigo avulso aberto a partir da busca (detalhe próprio,
+  // sem cluster — ver ArticleDetail).
+  const [selectedArticle, setSelectedArticle] = useState<PublicArticle | null>(null);
   const [online, setOnline] = useState(() => navigator.onLine);
   // Home sem cards (3.6e): a aba Feed mostra a publicidade (HomeView) e,
   // logo abaixo, a lista completa de notícias — numa única rolagem.
@@ -62,6 +66,11 @@ export function App() {
 
   const openCluster = useCallback((cluster: ClusterCard) => {
     setSelected(cluster);
+    window.scrollTo(0, 0);
+  }, []);
+
+  const openArticle = useCallback((article: PublicArticle) => {
+    setSelectedArticle(article);
     window.scrollTo(0, 0);
   }, []);
 
@@ -94,6 +103,11 @@ export function App() {
       <main className="app-main">
         {selected ? (
           <ClusterDetail cluster={selected} onClose={() => setSelected(null)} />
+        ) : selectedArticle ? (
+          <ArticleDetail
+            article={selectedArticle}
+            onClose={() => setSelectedArticle(null)}
+          />
         ) : (
           <>
             {tab === 'feed' ? (
@@ -109,7 +123,7 @@ export function App() {
               <h1 className="page-title">{TAB_TITLES[tab]}</h1>
             )}
             {tab === 'videos' && <VideosPage />}
-            {tab === 'search' && <SearchPage />}
+            {tab === 'search' && <SearchPage onOpen={openArticle} />}
             {tab === 'favorites' && <FavoritesPage />}
             {tab === 'settings' && <SettingsPage theme={theme} onThemeChange={setTheme} />}
           </>
@@ -121,10 +135,11 @@ export function App() {
           <button
             key={t.id}
             type="button"
-            className={`tab-btn ${tab === t.id && !selected ? 'active' : ''}`}
-            aria-current={tab === t.id && !selected ? 'page' : undefined}
+            className={`tab-btn ${tab === t.id && !selected && !selectedArticle ? 'active' : ''}`}
+            aria-current={tab === t.id && !selected && !selectedArticle ? 'page' : undefined}
             onClick={() => {
               setSelected(null);
+              setSelectedArticle(null);
               setTab(t.id);
             }}
           >
@@ -136,3 +151,4 @@ export function App() {
     </div>
   );
 }
+
