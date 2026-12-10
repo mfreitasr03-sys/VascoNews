@@ -20,8 +20,13 @@
 //   (g) history vazio para usuário novo e preenchido após insert
 //       simulando a B4;
 //   (h) ranking público: exige edition_id, ordena com desempate
-//       (total → exatos → artilheiros → vencedores → nome) e NÃO
-//       expõe e-mail/telefone;
+//       (total → exatos → vencedores, sem o critério de
+//       artilheiro — retirado por decisão de Marlon, 2026-12-09
+//       ~21:41 -03) e NÃO expõe e-mail/telefone; empate total =
+//       MESMA posição (ex aequo, RANK() — decisão de Marlon,
+//       2026-12-09 ~22:00 -03: o nome NÃO desempata; o empate
+//       persistente é decidido por sorteio público, ver
+//       docs/DECISOES.md);
 //   (i) 401 sem token / com token inválido; 503 sem SUPABASE_URL
 //       configurado (o ranking é público e não é afetado).
 //   Correções da auditoria da PR #29 (testes j–n):
@@ -73,20 +78,34 @@ const dbAvailable = await probe();
 
 async function applyMigrations(pool: pg.Pool): Promise<void> {
   // Mesmo padrão de bolao-b0.test.ts: aplica 001–012 (idempotentes),
-  // com retry só na corrida conhecida de DDL entre arquivos de teste.
+  // com retry nas corridas conhecidas de DDL entre arquivos de teste.
   const dir = path.resolve(process.cwd(), 'db', 'migrations');
   for (const file of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) {
     const sql = readFileSync(path.join(dir, file), 'utf8');
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        await pool.query(sql);
-        break;
-      } catch (err) {
-        const msg = String(err);
-        const isRace = msg.includes('pg_type_typname_nsp_index') && attempt < 2;
-        if (!isRace) throw err;
-        await new Promise((resolve) => setTimeout(resolve, 200 * (attempt + 1)));
-      }
+    await applySqlWithRetry(pool, sql);
+  }
+}
+
+// Aplica um arquivo SQL com retry nas corridas CONHECIDAS de DDL
+// entre arquivos de teste (que aplicam as migrations em paralelo):
+//   - 'pg_type_typname_nsp_index' (retry original deste arquivo);
+//   - deadlock (40P01): duas sessões aplicando DDL nas mesmas
+//     tabelas travam por ordem de locks — o Postgres aborta uma e
+//     o retry reaplica (idempotente). Visto na suite completa
+//     (B2: deadlock na 013; B1 (a): deadlock na 012).
+async function applySqlWithRetry(pool: pg.Pool, sql: string): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await pool.query(sql);
+      return;
+    } catch (err) {
+      const msg = String(err);
+      const code = (err as { code?: unknown } | null | undefined)?.code;
+      const isRace =
+        (msg.includes('pg_type_typname_nsp_index') || code === '40P01' || msg.includes('deadlock detected')) &&
+        attempt < 2;
+      if (!isRace) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 200 * (attempt + 1)));
     }
   }
 }
@@ -245,8 +264,8 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
       path.resolve(process.cwd(), 'db', 'migrations', '012_bolao_cadastro.sql'),
       'utf8',
     );
-    await pool.query(sql);
-    await pool.query(sql);
+    await applySqlWithRetry(pool, sql);
+    await applySqlWithRetry(pool, sql);
     const tables = await pool.query<{ n: string }>(
       `SELECT COUNT(*) AS n FROM information_schema.tables
         WHERE table_schema = 'public' AND table_name = 'bolao_points_history'`,
@@ -371,7 +390,7 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     // Massa: A e B com palpite + apuração no jogo 1 da edição 2.
     const predA = await insertPrediction(USER_A, match2Ids[0]);
     const predB = await insertPrediction(USER_B, match2Ids[0]);
-    await insertScoring(predA, 15, 10, 0, 5);
+    await insertScoring(predA, 10, 10, 0, 0);
     await insertScoring(predB, 3, 0, 3, 0);
 
     const client = await pool.connect();
@@ -475,38 +494,42 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     expect(historyA.every((h) => h.match.id !== match2Ids[1])).toBe(true);
   });
 
-  it('(h) ranking: exige edition_id, ordena com desempate e não expõe e-mail/telefone', async () => {
-    // Massa (totais iguais para forçar o desempate):
-    // - Ana (D): jogo 1 = 15 (exatos 10, artilheiros 5, vencedores 0)
-    // - Zeca (A): jogo 1 = 15 (exatos 10, artilheiros 5, vencedores 0)
-    //   → empate total: nome ASC decide (Ana antes de Zeca).
-    // - Beto (B): jogos 1–3 = 5 + 5 + 5 = 15 (exatos 0, artilheiros 15)
-    //   → perde para A/D nos exatos.
-    // - Celia (F): jogos 1–5 = 3 × 5 = 15 (exatos 0, artilheiros 0)
-    //   → perde para B nos artilheiros.
-    // - Rui (C): jogo 3 = 13 (exatos 10, vencedores 3) → último, por total.
+  it('(h) ranking: exige edition_id, empate total = mesma posição, e não expõe e-mail/telefone', async () => {
+    // Massa (pontuação SEM artilheiro: exato 10, vencedor 3, máx. 10/jogo):
+    // - Ana (D): jogo 1 = 10 (exato 10, vencedores 0)
+    // - Zeca (A): jogo 1 = 10 (exato 10, vencedores 0)
+    //   → empate em total e exatos: NOME NÃO DESEMPATA — Ana e Zeca
+    //     ficam com a MESMA posição 1 (ex aequo, RANK()). A ordem de
+    //     exibição entre elas é só o estabilizador (user_id ASC, UUIDs
+    //     aleatórios) e não é pinada aqui.
+    // - Beto (B): jogos 1–3 = 3 + 3 + 3 = 9 (exatos 0, vencedores 9)
+    //   → terceiro, por total (posição 3: RANK() pula o 2).
+    // - Celia (F): jogos 1–2 = 3 + 3 = 6 → quarta, por total.
+    // - Rui (C): jogo 3 = 3 (vencedor) → último, por total.
+    // Detalhe: com 10/3, fixar total + exatos determina os vencedores
+    // (total = 10×exatos + 3×vencedores) — o passo "vencedores" do
+    // desempate nunca desempataria sozinho; ele existe por fidelidade
+    // à ordem D3 (ver docs/DECISOES.md, B1). O teste pina total →
+    // exatos → vencedores e a posição compartilhada (1, 1) no empate
+    // total Ana/Zeca — o nome não decide nada.
     await createProfile('token-usuario-d', 'Ana', '(21) 99999-0013');
     await createProfile('token-usuario-f', 'Celia', '(21) 99999-0014');
     const predD = await insertPrediction(USER_D, matchIds[0]);
-    await insertScoring(predD, 15, 10, 0, 5);
+    await insertScoring(predD, 10, 10, 0, 0);
     const predA = await insertPrediction(USER_A, matchIds[0]);
-    await insertScoring(predA, 15, 10, 0, 5);
+    await insertScoring(predA, 10, 10, 0, 0);
     const predB1 = await insertPrediction(USER_B, matchIds[1]);
     const predB2 = await insertPrediction(USER_B, matchIds[2]);
     const predB3 = await insertPrediction(USER_B, matchIds[3]);
-    await insertScoring(predB1, 5, 0, 0, 5);
-    await insertScoring(predB2, 5, 0, 0, 5);
-    await insertScoring(predB3, 5, 0, 0, 5);
+    await insertScoring(predB1, 3, 0, 3, 0);
+    await insertScoring(predB2, 3, 0, 3, 0);
+    await insertScoring(predB3, 3, 0, 3, 0);
     const predF1 = await insertPrediction(USER_F, matchIds[0]);
     const predF2 = await insertPrediction(USER_F, matchIds[1]);
-    const predF3 = await insertPrediction(USER_F, matchIds[2]);
-    const predF4 = await insertPrediction(USER_F, matchIds[3]);
-    const predF5 = await insertPrediction(USER_F, matchIds[4]);
-    for (const p of [predF1, predF2, predF3, predF4, predF5]) {
-      await insertScoring(p, 3, 0, 3, 0);
-    }
+    await insertScoring(predF1, 3, 0, 3, 0);
+    await insertScoring(predF2, 3, 0, 3, 0);
     const predC = await insertPrediction(USER_C, matchIds[2]);
-    await insertScoring(predC, 13, 10, 3, 0);
+    await insertScoring(predC, 3, 0, 3, 0);
 
     // Sem edition_id → 400; UUID inválido → 400.
     const noEdition = await app.inject({ method: 'GET', url: '/bolao/ranking' });
@@ -524,12 +547,19 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     expect(first.headers['x-cache']).toBe('MISS');
     const body = first.json() as Record<string, any>;
     expect(body.edition_id).toBe(editionId);
-    const names = (body.ranking as Array<Record<string, any>>).map((r) => r.display_name);
-    expect(names).toEqual(['Ana', 'Zeca', 'Beto', 'Celia', 'Rui']);
+    // Empate total Ana/Zeca: MESMA posição 1 (ex aequo); RANK()
+    // pula a posição 2 — Beto é 3º, Celia 4ª, Rui 5º.
     const positions = (body.ranking as Array<Record<string, any>>).map((r) => r.position);
-    expect(positions).toEqual([1, 2, 3, 4, 5]);
+    expect(positions).toEqual([1, 1, 3, 4, 5]);
+    // Os dois 1ºs são Ana e Zeca — em qualquer ordem de exibição
+    // (o nome não decide nada; a ordem entre empatados não é pinada).
+    const firstPlace = (body.ranking as Array<Record<string, any>>)
+      .filter((r) => r.position === 1)
+      .map((r) => r.display_name)
+      .sort();
+    expect(firstPlace).toEqual(['Ana', 'Zeca']);
     const totals = (body.ranking as Array<Record<string, any>>).map((r) => r.points_total);
-    expect(totals).toEqual([15, 15, 15, 15, 13]);
+    expect(totals).toEqual([10, 10, 9, 6, 3]);
     // Nada de e-mail/telefone em nenhuma linha.
     const raw = JSON.stringify(body.ranking);
     expect(raw).not.toContain('@exemplo.local');
@@ -538,6 +568,9 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
       expect(row).not.toHaveProperty('email');
       expect(row).not.toHaveProperty('phone');
       expect(row).not.toHaveProperty('user_id');
+      // Retirada do autor do gol: o ranking não devolve mais o
+      // componente de artilheiro.
+      expect(row).not.toHaveProperty('points_scorer');
     }
     // Segunda chamada: cache (60 s).
     const second = await app.inject({
@@ -655,8 +688,8 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
       path.resolve(process.cwd(), 'db', 'migrations', '012_bolao_cadastro.sql'),
       'utf8',
     );
-    await pool.query(sql);
-    await pool.query(sql);
+    await applySqlWithRetry(pool, sql);
+    await applySqlWithRetry(pool, sql);
     // Os CHECKs existem e estão ligados à tabela users (conrelid),
     // não a outra tabela qualquer com constraint homônima.
     const checks = await pool.query<{ conname: string; relname: string }>(

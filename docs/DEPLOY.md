@@ -62,6 +62,14 @@ Backend (API e worker) — ver `.env.example`:
 - `INGEST_TOKEN` (**obrigatório em produção** — sem ele o `POST /ingest`
   recusa tudo com 503; ver seção abaixo). Valor longo e aleatório
   (ex.: `openssl rand -hex 32`), só como variável de ambiente do provedor.
+- `API_FOOTBALL_KEY` (**obrigatório para o Bolão, B2** — sem ela o
+  `POST /bolao/admin/sync` termina com erro explícito e não escreve
+  nada). Chave criada no dashboard da API-Football
+  (https://www.api-football.com/), só como variável de ambiente do
+  provedor — nunca no repo, no chat, em logs ou na PR.
+- `BOLAO_API_FOOTBALL_LEAGUE_ID=74`, `BOLAO_API_FOOTBALL_SEASON=2027`
+  (opcionais; padrões do Carioca 2027 — confirmar o id da liga ao vivo
+  antes da 1ª sincronização real: `npm run bolao:check-coverage`).
 - `DATA_RETENTION_DAYS=30` (opcional; retenção de artigos antigos — ver
   seção abaixo)
 
@@ -95,6 +103,51 @@ Authorization: Bearer <INGEST_TOKEN>
   consegue disparar nada — guarde o token só no agendador e no provedor.
 - Verificação local (Etapa 3.5): log de `ingest-endpoint` (removido do
   repositório na limpeza; curl com e sem token contra o backend local).
+
+## Sincronização do Bolão — POST /bolao/admin/sync (B2)
+
+O Bolão NÃO usa placar ao vivo nem polling: a carga de jogos e
+resultados é uma sincronização programada DIÁRIA via API-Football
+(plano gratuito, 100 requisições/dia). O agendador externo é o mesmo
+modelo do `POST /ingest` — 1 chamada por dia, de manhã (ex.: 09:00
+BRT, após a rodada anterior), com o MESMO `INGEST_TOKEN`:
+
+```
+POST https://<api>/bolao/admin/sync        (alias: POST https://<api>/api/bolao/admin/sync)
+Authorization: Bearer <INGEST_TOKEN>
+# corpo opcional: { "edition_id": "<uuid>", "force": false }
+
+GET https://<api>/bolao/admin/sync/status?edition_id=<uuid>
+Authorization: Bearer <INGEST_TOKEN>
+```
+
+- **Sem token ou token errado → 401 JSON**; **sem `INGEST_TOKEN`
+  configurado → 503** (mesmo padrão do `/ingest`).
+- **Com token válido → 202** com `run_id` + `started_at`; a rodada
+  roda em segundo plano e o resumo fica em `GET .../status`
+  (`last_run` + contagens do banco + uso da API no dia).
+- **Sem `API_FOOTBALL_KEY` configurada → a rodada termina com erro
+  explícito** (`last_run.error = "api-football nao configurada..."`)
+  sem escrever nada. A chave vai SÓ como env no Render.
+- **Orçamento:** 1 requisição por rodada (só a lista de jogos, que já
+  traz o placar oficial dos encerrados). Dia de rodada (6 jogos): 1.
+  Dia sem jogos: 1. Ao esgotar o teto, a rodada para com
+  `budget_exhausted=true` e resumo parcial.
+- **Agendador:** o arquivo `.github/workflows/bolao-sync.yml` NÃO está
+  no branch (a API retorna 403 para `.github/workflows/*` — o GitHub
+  App "Meta Muse AI" não tem permissão Workflows) e precisa ser CRIADO
+  MANUALMENTE pelo Marlon na interface web do GitHub (Actions → New
+  workflow, colando o conteúdo completo da seção "Publicação manual do
+  workflow" do corpo da PR da B2; cron diário 12:00 UTC = 09:00 BRT,
+  secret `INGEST_TOKEN`). Alternativa sem Actions:
+  cron-job.org ou qualquer chamador HTTP com o mesmo POST.
+- **Manual/local:** `npm run bolao:sync [-- --force]` (requer
+  `API_FOOTBALL_KEY` no ambiente) imprime o resumo JSON da rodada.
+- **Antes da 1ª sincronização real:** confirmar a cobertura ao vivo
+  com a chave ligada — `npm run bolao:check-coverage` (2 requisições:
+  liga Carioca + jogos 2027 com a estreia Vasco x Madureira 13/01).
+  Sem a chave, o script sai com código 2 e a confirmação fica
+  PENDENTE (ver docs/DECISOES.md, B2).
 
 ## Retenção de dados — DATA_RETENTION_DAYS (Etapa 3.5)
 
