@@ -1,4 +1,4 @@
-// Tipos espelhando o contrato da API (src/server.ts, Etapas 1 e 2).
+// Tipos espelhando o contrato da API (src/server.ts, Etapas 1, 2 e 3.7).
 // O feed NUNCA recebe corpo completo de matéria: só título, trecho curto,
 // miniatura, fonte, data e link original. O texto completo só vem no
 // detalhe (GET /articles/:id → PublicArticleDetail, Etapa 3.8) e só quando
@@ -86,6 +86,49 @@ export interface SourceInfo {
   site_url: string;
   active: boolean;
 }
+
+// Etapa 3.7 — vídeos: espelha toPublicVideo (src/server.ts).
+// O app NUNCA baixa nem hospeda vídeo: só o embed oficial (embed_url)
+// e o link original (url), sempre com o nome do canal.
+export interface VideoChannelRef {
+  slug: string;
+  name: string;
+  channel_id: string;
+}
+
+export interface PublicVideo {
+  id: string;
+  video_id: string;
+  title: string;
+  description: string;
+  thumbnail_url: string | null;
+  duration_seconds: number | null;
+  published_at: string | null;
+  is_live: boolean | null;
+  embed_allowed: boolean | null;
+  url: string;
+  embed_url: string;
+  channel: VideoChannelRef;
+  category: CategoryRef | null;
+  relevance_score?: number;
+  disclaimer?: string;
+}
+
+export interface VideosResponse {
+  videos: PublicVideo[];
+  next_cursor: string | null;
+}
+
+// Canais da Etapa 3.7 — os mesmos de config/youtube.channels.json
+// (nomes + channel_id enviados por Marlon e verificados; nenhum
+// inventado). Não há endpoint de canais no backend: o filtro da aba
+// de Vídeos usa esta lista fixa, como o FeedPage usa FALLBACK_CATEGORIES.
+export const VIDEO_CHANNELS: VideoChannelRef[] = [
+  { slug: 'canal-do-pedrosa', name: 'Canal do Pedrosa', channel_id: 'UCYso1FunnN8smnrhdcqpWbQ' },
+  { slug: 'vasco-tv', name: 'Vasco TV', channel_id: 'UCZD5qcen7lbLPFTjfvdLFcw' },
+  { slug: 'fanatico-vascaino', name: 'Fanático Vascaíno', channel_id: 'UCmfCqii97QZdcQ6d5qyz4GA' },
+  { slug: 'mario-coelho-vasco', name: 'Mario Coelho Vasco', channel_id: 'UCUzrTcQHWjvIF_XYTstdlbw' },
+];
 
 export interface CategoryInfo {
   slug: string;

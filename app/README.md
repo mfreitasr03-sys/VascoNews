@@ -5,7 +5,9 @@ backend (`src/` na raiz do repo). Não reimplementa backend nem muda o
 schema: no feed, só título, trecho curto, miniatura e link para a fonte
 original. O texto completo só aparece no detalhe da matéria, quando o
 backend coletou (GET /articles/:id, `republicado_integral`) — nunca
-inventado, sempre com autor, fonte e link para a fonte original.
+inventado, sempre com autor, fonte e link para a fonte original. Vídeos:
+só o player oficial do YouTube e o link original — nada é baixado nem
+hospedado.
 
 > **Aviso:** projeto independente, sem vínculo oficial com o Club de
 > Regatas Vasco da Gama. O disclaimer aparece em todas as telas. Não
@@ -16,7 +18,7 @@ inventado, sempre com autor, fonte e link para a fonte original.
 | Aba | O que faz |
 |---|---|
 | Feed | Clusters do `GET /feed`, cronológico, com filtro por categoria, scroll infinito (cursor do backend) e pull-to-refresh |
-| Em alta | Top 20 clusters por relevância (ordenação no app — ver abaixo) |
+| Vídeos | `GET /videos`, cards com miniatura/duração/canal/data, filtros por canal/categoria/ao vivo, player com iframe oficial do YouTube (ou link, se o embed for bloqueado) |
 | Buscar | `GET /articles?q=` (full-text em português) + filtro por fonte |
 | Favoritos | Salvos no aparelho (localStorage) |
 | Config | Tema escuro/claro + alertas por tema (só interface nesta etapa) |
@@ -37,7 +39,7 @@ npm install
 npm run dev            # http://localhost:5173
 npm run build          # build de produção em app/dist
 npm run preview        # serve o build em http://localhost:4173
-npm test               # 44 testes (vitest + Testing Library)
+npm test               # 81 testes (vitest + Testing Library)
 ```
 
 ### Apontar para o backend
@@ -52,14 +54,19 @@ sem ele o navegador bloqueia o fetch quando o app está em outra origem —
 o `curl` não bloqueia, então o problema só aparece no navegador de
 verdade (foi assim que foi encontrado, via Lighthouse).
 
-## "Em alta" — ordenação no app
+## Vídeos — aba nova (Etapa 3.7)
 
-O backend ordena o `/feed` por data (não há ordenação por relevância na
-API da Etapa 2). A aba "Em alta" busca os clusters recentes (até 100, em
-duas páginas de 50) e ordena por relevância desc (desempate: mais
-recente), exibindo o top 20. Ou seja: é um ranking dos clusters
-recentes, não um ranking global do banco. Se um dia a API ganhar
-`?sort=relevance`, a aba passa a usá-la.
+A aba "Vídeos" substitui a "Em alta" na barra inferior (decisão do
+Marlon). Consome o `GET /videos` do backend (PR #16): cards com
+miniatura, duração, canal e data, filtros por canal (os 4 canais de
+`config/youtube.channels.json`), categoria e ao vivo, scroll infinito
+(cursor do backend). O player é só o iframe oficial do YouTube
+(`embed_url`); se o vídeo não permite incorporação (`embed_allowed:
+false`) ou o embed for bloqueado, o botão "Abrir no YouTube" (sempre
+visível, com o link original) é o caminho. Nada é baixado, cortado nem
+hospedado. A aba pode começar vazia até a primeira rodada de ingestão
+de vídeos — lista vazia é estado vazio ("Nenhum vídeo ainda"), nunca
+erro.
 
 ## Offline — o que fica e o que não fica
 
@@ -129,11 +136,12 @@ app/
   src/lib/format.ts     <- datas relativas em pt-BR
   src/lib/storage.ts    <- favoritos, alertas, tema (localStorage)
   src/lib/offline.ts    <- cache do feed (IndexedDB)
-  src/components/       <- ClusterCard, ArticleCard, ClusterDetail, ArticleFullText, Skeleton, Disclaimer
-  src/pages/            <- Feed, Em alta, Busca, Favoritos, Config
+  src/components/       <- ClusterCard, ArticleCard, ClusterDetail, ArticleFullText, Skeleton, Disclaimer, VideoCard, VideoPlayer
+  src/pages/            <- Feed, Vídeos, Busca, Favoritos, Config
   src/styles.css        <- temas escuro (padrão) + claro, mobile-first
+  src/videos.css        <- estilos da aba de Vídeos (Etapa 3.7)
   src/article-full.css  <- estilos da matéria completa (Etapa 3.8)
-  src/test/             <- 44 testes
+  src/test/             <- 81 testes
   vite.config.ts        <- React + PWA (Workbox) + vitest (jsdom)
 ```
 
