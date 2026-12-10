@@ -8,7 +8,8 @@ import { Disclaimer } from '../components/Disclaimer';
 // Busca: usa o ?q= do backend (full-text em português sobre o índice
 // do Postgres). Busca artigos, não clusters — o backend não tem busca
 // por cluster na Etapa 2. Debounce de 400 ms para não disparar a cada tecla.
-export function SearchPage() {
+// Etapa 3.8b: tocar num resultado abre o detalhe do artigo (onOpen).
+export function SearchPage({ onOpen }: { onOpen: (article: PublicArticle) => void }) {
   const [query, setQuery] = useState('');
   const [debounced, setDebounced] = useState('');
   const [sources, setSources] = useState<SourceInfo[]>([]);
@@ -144,7 +145,7 @@ export function SearchPage() {
       )}
       <div className="feed-list">
         {articles.map((a) => (
-          <ArticleCard key={a.id} article={a} />
+          <ArticleCard key={a.id} article={a} onOpen={onOpen} />
         ))}
       </div>
       {loadingMore && <SkeletonList count={2} />}
@@ -152,3 +153,4 @@ export function SearchPage() {
     </div>
   );
 }
+
