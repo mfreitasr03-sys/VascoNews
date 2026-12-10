@@ -2201,6 +2201,204 @@ async function handleBolaoListPredictions(request: FastifyRequest, reply: Fastif
 app.get('/bolao/predictions', handleBolaoListPredictions);
 app.get('/api/bolao/predictions', handleBolaoListPredictions);
 
+// ---------------------------------------------------------------------------
+// Bolão — etapa B3 (back, parte 2): jogos + edições + alias de
+// palpites (sem migration nova — o schema da B0 já cobre tudo; a
+// edição vigente é DERIVADA do status, não é coluna).
+//
+//   GET /bolao/matches   (auth) jogos de uma edição, cada um com o
+//                         palpite DO PRÓPRIO usuário (ou null).
+//                         Sem edition_id, usa a edição vigente.
+//   GET /bolao/editions  (auth) edições, com a vigente marcada
+//                         (is_current).
+//   GET /bolao/me/predictions (auth) ALIAS de GET /bolao/predictions
+//                         — nome CANÔNICO (mesma família de
+//                         /bolao/me e /bolao/me/history, que o front
+//                         já usa). /bolao/predictions continua
+//                         funcionando e não será removido.
+//
+// Edição vigente (is_current): a 'open' mais recente, se houver;
+// senão a 'draft' mais recente; senão a mais recente (mesmo
+// 'closed'). Hoje só existe o Carioca 2027 ('draft', criado pelo
+// sync) — ele é a vigente até que uma edição 'open' apareça ou uma
+// mais recente seja criada. Nada aqui muda status: abrir ou fechar
+// edição é decisão de operação (B5/lançamento), não deste endpoint.
+//
+// Jogos são dados públicos, mas o endpoint é autenticado porque
+// cada jogo carrega o palpite do usuário (ou null) — o palpite de
+// terceiros NUNCA aparece: o LEFT JOIN filtra user_id = sub, o
+// mesmo isolamento do GET /bolao/predictions (B3).
+//
+// Sem inventar hora: kickoff_at NULL continua NULL na resposta (a
+// FERJ só publica a hora na tabela detalhada de janeiro de 2027);
+// kickoff_date é a data da rodada. Nada é travado pela data — este
+// endpoint só LISTA.
+//
+// Códigos: 401 sem token/inválido, 503 sem SUPABASE_URL/ANON_KEY
+// (via requireBolaoAuth, mesmo padrão da B1/B3); 400 edition_id
+// malformado; 404 edição inexistente ou nenhuma edição cadastrada.
+// ---------------------------------------------------------------------------
+
+interface BolaoEditionRow {
+  id: string;
+  name: string;
+  season: string;
+  status: string;
+  created_at: string | Date;
+}
+
+interface BolaoMatchPrediction {
+  id: string;
+  home_score: number;
+  away_score: number;
+  locked_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface BolaoMatchPublic {
+  id: string;
+  edition_id: string;
+  round: number;
+  home_team: string;
+  away_team: string;
+  kickoff_at: string | null;
+  kickoff_date: string | null;
+  venue: string | null;
+  status: string;
+  home_score: number | null;
+  away_score: number | null;
+  prediction: BolaoMatchPrediction | null;
+}
+
+// Edição vigente: 'open' mais recente; senão a não-'closed' mais
+// recente; senão a mais recente. Determinístico (id ASC desempata
+// created_at iguais). Nada aqui escreve status.
+async function findBolaoCurrentEdition(): Promise<BolaoEditionRow | null> {
+  const { rows } = await pool.query<BolaoEditionRow>(
+    `SELECT id, name, season, status, created_at FROM bolao_editions
+      ORDER BY CASE WHEN status = 'open' THEN 0
+                    WHEN status <> 'closed' THEN 1
+                    ELSE 2 END,
+               created_at DESC, id ASC
+      LIMIT 1`,
+  );
+  return rows[0] ?? null;
+}
+
+function toPublicEdition(row: BolaoEditionRow, isCurrent: boolean) {
+  return {
+    id: row.id,
+    name: row.name,
+    season: row.season,
+    status: row.status,
+    is_current: isCurrent,
+    created_at: toIso(row.created_at) ?? '',
+  };
+}
+
+async function handleBolaoEditions(request: FastifyRequest, reply: FastifyReply) {
+  const user = await requireBolaoAuth(request, reply);
+  if (!user) return;
+  const current = await findBolaoCurrentEdition();
+  const { rows } = await pool.query<BolaoEditionRow>(
+    `SELECT id, name, season, status, created_at FROM bolao_editions
+      ORDER BY created_at DESC, id ASC`,
+  );
+  return {
+    editions: rows.map((r) => toPublicEdition(r, current !== null && r.id === current.id)),
+  };
+}
+
+app.get('/bolao/editions', handleBolaoEditions);
+app.get('/api/bolao/editions', handleBolaoEditions);
+
+async function handleBolaoMatches(request: FastifyRequest, reply: FastifyReply) {
+  const user = await requireBolaoAuth(request, reply);
+  if (!user) return;
+  const query = request.query as Record<string, string | undefined>;
+  const editionId = query.edition_id;
+  if (editionId && !UUID_RE.test(editionId)) {
+    return reply.code(400).send({ error: 'edition_id deve ser um UUID valido' });
+  }
+  const limit = Math.min(Math.max(Number.parseInt(query.limit ?? '100', 10) || 100, 1), 100);
+  let edition: BolaoEditionRow | null = null;
+  if (editionId) {
+    const { rows } = await pool.query<BolaoEditionRow>(
+      'SELECT id, name, season, status, created_at FROM bolao_editions WHERE id = $1',
+      [editionId],
+    );
+    edition = rows[0] ?? null;
+    if (!edition) return reply.code(404).send({ error: 'edicao nao encontrada' });
+  } else {
+    edition = await findBolaoCurrentEdition();
+    if (!edition) return reply.code(404).send({ error: 'nenhuma edicao encontrada' });
+  }
+  const current = await findBolaoCurrentEdition();
+  const { rows } = await pool.query<
+    BolaoPredictionMatchRow & {
+      p_id: string | null;
+      p_home_score: number | null;
+      p_away_score: number | null;
+      p_locked_at: string | Date | null;
+      p_created_at: string | Date | null;
+      p_updated_at: string | Date | null;
+    }
+  >(
+    // LEFT JOIN com user_id = sub: o jogo traz SÓ o palpite do
+    // próprio usuário (ou null) — nunca o de terceiros.
+    `SELECT m.id, m.edition_id, m.round, m.home_team, m.away_team,
+            m.kickoff_at, m.kickoff_date, m.venue, m.status,
+            m.home_score, m.away_score,
+            p.id AS p_id, p.home_score AS p_home_score,
+            p.away_score AS p_away_score, p.locked_at AS p_locked_at,
+            p.created_at AS p_created_at, p.updated_at AS p_updated_at
+       FROM bolao_matches m
+       LEFT JOIN bolao_predictions p ON p.match_id = m.id AND p.user_id = $1
+      WHERE m.edition_id = $2
+      ORDER BY m.kickoff_at ASC NULLS LAST, m.kickoff_date ASC NULLS LAST,
+               m.round ASC, m.id ASC
+      LIMIT $3`,
+    [user.id, edition.id, limit],
+  );
+  return {
+    edition: toPublicEdition(edition, current !== null && edition.id === current.id),
+    matches: rows.map((r): BolaoMatchPublic => ({
+      id: r.id,
+      edition_id: r.edition_id,
+      round: r.round,
+      home_team: r.home_team,
+      away_team: r.away_team,
+      kickoff_at: toIso(r.kickoff_at),
+      kickoff_date: toDateOnly(r.kickoff_date),
+      venue: r.venue,
+      status: r.status,
+      home_score: r.home_score,
+      away_score: r.away_score,
+      prediction:
+        r.p_id === null
+          ? null
+          : {
+              id: r.p_id,
+              home_score: r.p_home_score ?? 0,
+              away_score: r.p_away_score ?? 0,
+              locked_at: toIso(r.p_locked_at),
+              created_at: toIso(r.p_created_at) ?? '',
+              updated_at: toIso(r.p_updated_at) ?? '',
+            },
+    })),
+  };
+}
+
+app.get('/bolao/matches', handleBolaoMatches);
+app.get('/api/bolao/matches', handleBolaoMatches);
+
+// Alias canônico dos palpites do usuário (mesma família de
+// /bolao/me e /bolao/me/history, que o front já usa): mesmo handler
+// de GET /bolao/predictions — as duas rotas continuam funcionando.
+app.get('/bolao/me/predictions', handleBolaoListPredictions);
+app.get('/api/bolao/me/predictions', handleBolaoListPredictions);
+
 /**
  * Sobe o servidor (PR E): escuta a porta PRIMEIRO e só depois dispara
  * os backfills (classificação + clusters singleton) em segundo plano.
