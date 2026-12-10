@@ -105,4 +105,92 @@ describe('App', () => {
     });
     expect(document.documentElement.dataset.theme).toBe('dark');
   });
+
+  it('na busca, tocar num resultado abre o detalhe do artigo — sem texto, mostra o fallback', async () => {
+    const douglas = {
+      id: 'a-douglas',
+      title: 'Douglas Ruas estuda rever concessão do Maracanã',
+      excerpt: 'Trecho curto da matéria.',
+      image_url: null,
+      published_at: '2026-12-10T11:21:06.000Z',
+      url: 'https://exemplo.com/a-douglas',
+      source: { slug: 'vasco-noticias', name: 'Vasco Notícias' },
+      category: { slug: 'outros', name: 'Outros' },
+    };
+    const fetchMock = vi.fn((url: string) => {
+      if (url.includes('/feed')) {
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(emptyFeed) });
+      }
+      if (url.includes('/articles/')) {
+        // GET /articles/:id — sem full_text (artigo fora do /feed).
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({ ...douglas, full_text: null, original_author: null }),
+        });
+      }
+      if (url.includes('/articles')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ articles: [douglas], next_cursor: null }),
+        });
+      }
+      if (url.includes('/sources')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ sources: [] }),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App />);
+    await waitFor(() => {
+      expect(
+        screen.getAllByText(/Projeto independente, sem vínculo oficial/).length,
+      ).toBeGreaterThan(0);
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Buscar/ }));
+    fireEvent.change(screen.getByLabelText('Buscar notícias'), {
+      target: { value: 'Douglas Ruas' },
+    });
+    await waitFor(
+      () => {
+        expect(
+          screen.getByRole('button', {
+            name: 'Douglas Ruas estuda rever concessão do Maracanã',
+          }),
+        ).toBeInTheDocument();
+      },
+      { timeout: 3000 },
+    );
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Douglas Ruas estuda rever concessão do Maracanã',
+      }),
+    );
+    // O detalhe do artigo abre com o trecho e o botão de ler a matéria.
+    expect(
+      screen.getByRole('heading', {
+        name: 'Douglas Ruas estuda rever concessão do Maracanã',
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Voltar à busca' }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Ler matéria completa' }));
+    await waitFor(() => {
+      expect(
+        screen.getByText('Texto completo não disponível para esta matéria.'),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText('Trecho curto da matéria.')).toBeInTheDocument();
+    expect(
+      screen.getByRole('link', { name: 'Ler na fonte original' }),
+    ).toBeInTheDocument();
+  });
 });
+
