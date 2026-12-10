@@ -141,7 +141,9 @@ Authorization: Bearer <INGEST_TOKEN>
   (`last_run` + contagens do banco + uso da FERJ no dia —
   `ferj_usage_today`).
 - **Sem chave: a FERJ não precisa de chave** (B2.1) — com a página
-  vazia, a rodada completa ok com 0 jogos. Se a FERJ bloquear o
+  vazia fora da temporada, a rodada completa ok com 0 jogos; em
+  temporada (jan–mar), 0 blocos detectados falha com erro
+  explícito (layout pode ter mudado). Se a FERJ bloquear o
   acesso (403/429) ou o layout mudar, a rodada termina com erro
   explícito no `last_run.error`, sem retries agressivos.
 - **Orçamento:** 1 requisição por rodada (a visão do mês, que já

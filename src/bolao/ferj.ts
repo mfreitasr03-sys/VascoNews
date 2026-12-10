@@ -17,11 +17,19 @@
 //   - Central de Jogos com visão por dia e por mês, filtros por clube,
 //     campeonato, gênero, série, categoria, ano, mês e dia; página
 //     server-rendered (o conteúdo vem completo sem JS).
-//   - Por jogo: hora, status (ENCERRADO / sem palavra = agendado),
+//   - Por jogo: hora (colada ao status quando há status —
+//     "15:00ENCERRADO", sem espaço — ou só a hora, quando agendado),
 //     competição/série, mandante, placar, visitante, estádio e links
-//     de SÚMULA / BORDERÔ / VÍDEO. Exemplo real (05/12/2026, 15:00,
-//     ENCERRADO): "ESTADUAL · PROFISSIONAL · B1 — Serrano F.C 1 x 0
-//     Niteroiense Futebol Clube — ESTÁDIO ATÍLIO MAROTTI".
+//     de SÚMULA / BORDERÔ / VÍDEO. Linhas literais reais (05/12/2026):
+//     "15:00ENCERRADO" / "ESTADUAL · PROFISSIONAL · B1" /
+//     "Serrano F.C" / "1x a 0" / "Niteroiense Futebol Clube" /
+//     "ESTÁDIO ATÍLIO MAROTTI". Agendado traz "xSem placar" (uma
+//     linha, sem placar); encerrado com pênaltis traz sufixo
+//     ("2x a 2PÊN. (4) x (5)" — vale o placar do tempo normal).
+//     O estádio nem sempre vem em MAIÚSCULAS ("Rei Pelé Rio de
+//     Janeiro", "Couto Pereira"). Regressão contra os snapshots
+//     reais em test/fixtures/ferj-real-*.html — ver
+//     test/bolao-ferj.test.ts (s).
 //   - NÃO há API/JSON público nem RSS — só HTML (e a tabela oficial
 //     em XLSX/PDF, cuja URL de 2027 ainda não existe). A leitura é
 //     por parse do texto visível da página, com jsdom.
@@ -51,10 +59,17 @@
 // casar e a rodada registra `skipped_blocks` (blocos com cara de
 // jogo que não puderam ser lidos) — e falha com erro claro quando
 // NENHUM jogo válido é extraído de uma página que tinha blocos de
-// jogo. Nada é escrito a partir de bloco malformado: bloco que não
-// casa na estrutura é pulado e contado, nunca adivinhado.
-// Os testes usam fixtures HTML sintéticas MODELADAS no texto real
-// observado (nunca rede ao vivo) — ver test/bolao-ferj.test.ts.
+// jogo, ou quando NENHUM bloco é detectado em plena temporada
+// (jan–mar — ver a guarda em src/bolao/sync-ferj.ts). Nada é escrito
+// a partir de bloco malformado: bloco que não casa na estrutura é
+// pulado e contado, nunca adivinhado. Limite do formato: a visão do
+// mês só renderiza a página 1 (~7 dias mais recentes, "Página 1 de
+// 10" no snapshot de nov/2026 — o total informado, 197 partidas, NÃO
+// está no HTML); o sync diário só precisa dos dias recentes, mas um
+// intervalo sem rodar maior que ~7 dias perde resultados.
+// Os testes usam fixtures HTML sintéticas com as linhas REAIS da
+// página (nunca rede ao vivo) + os snapshots reais da Central de
+// Jogos como regressão — ver test/bolao-ferj.test.ts.
 
 import { JSDOM } from 'jsdom';
 import { userAgent } from '../robots.js';
@@ -253,7 +268,9 @@ export function isCariocaSerieA(competitionLabel: string, expected?: string): bo
   if (expected) return norm.includes(normalizeTeamName(expected));
   if (!norm.includes('estadual') || !norm.includes('profissional')) return false;
   if (/\b(b1|b2|sub|feminino|base|futsal|beach|veterano|master)\b/.test(norm)) return false;
-  if (norm.includes('serie a')) return true;
+  // Fronteira de palavra: "SÉRIE A2" NÃO é Série A ("serie a"
+  // seguido de "2" não tem fronteira — o \b depois de "a" falha).
+  if (/\bserie a\b/.test(norm)) return true;
   return /(^|\s)a$/.test(norm);
 }
 
@@ -314,10 +331,21 @@ const MONTHS_PT: Record<string, number> = {
 
 const DAY_HEADING_RE =
   /^(SEGUNDA|TERÇA|QUARTA|QUINTA|SEXTA|SÁBADO|DOMINGO)(?:-FEIRA)?,\s*(\d{1,2})\s+DE\s+([A-ZÀ-Ú]+)\s*$/i;
-const TIME_RE = /^(\d{1,2}):(\d{2})(?:\s+([A-ZÀ-Ú]+))?\s*$/;
+// Hora colada ao status, sem espaço ("15:00ENCERRADO") — o espaço
+// entre hora e status é OPCIONAL (agendado traz só a hora).
+const TIME_RE = /^(\d{1,2}):(\d{2})(?:\s*([A-ZÀ-Ú]+))?\s*$/;
 const SCORE_LINE_RE = /^(\d{1,2})\s+(\d{1,2})$/;
+/** Placar real: "1x a 0" / "2x a 2" / "2x a 2PÊN. (4) x (5)" — o
+ * sufixo de pênaltis é opcional e ignorado (vale o tempo normal). */
+const SCORE_REAL_RE = /^(\d{1,2})x a (\d{1,2})(?:\s*PÊN\.\s*\(\d+\)\s*x\s*\(\d+\))?\s*$/;
+/** Agendado sem placar: uma linha só, "xSem placar" — é ausência de
+ * placar, NUNCA nome de time nem visitante. */
+const NO_SCORE_RE = /^x\s*Sem placar$/i;
 const PURE_NUMBER_RE = /^\d{1,2}$/;
 const MATCH_COUNT_RE = /^\d+\s+jogos?$/i;
+/** Linhas de link após o jogo (SÚMULA / OFÍCIO / BORDERÔ / VÍDEO) —
+ * nunca são estádio. */
+const VENUE_LINK_PREFIX_RE = /^(SÚMULA|OFÍCIO|BORDERÔ|VÍDEO)\b/;
 /** Placar realista: acima de 15 num lado é erro de parse, não jogo. */
 const MAX_PLAUSIBLE_SCORE = 15;
 
@@ -333,7 +361,11 @@ const FERJ_STATUS: Record<string, FerjMatchStatus> = {
 function isTeamNameLine(line: string): boolean {
   if (!line || line.length < 2 || line.length > 60) return false;
   if (line.includes('·')) return false;
-  if (SCORE_LINE_RE.test(line) || TIME_RE.test(line) || DAY_HEADING_RE.test(line)) return false;
+  // Linha com cara de placar NUNCA é time — sem isso, a linha do
+  // placar ("1x a 0", "xSem placar") seria lida como visitante e o
+  // sync faria upsert de lixo.
+  if (SCORE_LINE_RE.test(line) || SCORE_REAL_RE.test(line) || NO_SCORE_RE.test(line)) return false;
+  if (TIME_RE.test(line) || DAY_HEADING_RE.test(line)) return false;
   if (MATCH_COUNT_RE.test(line)) return false;
   return /^[\p{L}\p{N}][\p{L}\p{N} .'\-()/&]*$/u.test(line);
 }
@@ -394,38 +426,57 @@ function parseBlock(
   }
   j += 1;
 
-  // Placar: numa linha ("1 0") ou em duas linhas ("1" / "0").
+  // Placar: o formato REAL é "Nx a M" ("1x a 0", "2x a 2", com
+  // sufixo de pênaltis opcional "PÊN. (4) x (5)" — ignorado, vale o
+  // tempo normal). Agendado traz "xSem placar" — consome a linha e
+  // segue sem placar (nunca vira visitante). Os formatos antigos
+  // ("1 0" numa linha, "1" / "0" em duas) nunca ocorrem na página
+  // real, mas seguem aceitos como fallback.
   // Uma linha com um número só ("10") NÃO é placar — é ambíguo e o
   // bloco é pulado em vez de adivinhado.
   let homeScore: number | null = null;
   let awayScore: number | null = null;
   const scoreLine = lines[j];
   if (scoreLine) {
-    const sm = scoreLine.match(SCORE_LINE_RE);
-    if (sm) {
+    const realScore = scoreLine.match(SCORE_REAL_RE);
+    if (realScore) {
       if (status !== 'finished') {
         // Placar num jogo que não está encerrado: layout estranho —
         // pula em vez de registrar um resultado que não existe.
         return { match: null, kind: 'skipped', nextIndex: start + 1 };
       }
-      homeScore = Number.parseInt(sm[1], 10);
-      awayScore = Number.parseInt(sm[2], 10);
+      homeScore = Number.parseInt(realScore[1], 10);
+      awayScore = Number.parseInt(realScore[2], 10);
       j += 1;
-    } else if (PURE_NUMBER_RE.test(scoreLine)) {
-      // Número isolado onde o placar deveria estar: só vale como
-      // placar em duas linhas ("1" / "0"). Sem o segundo número, o
-      // bloco é pulado — "10" sozinho não é placar e não pode virar
-      // visitante (senão o jogo seria registrado com placar nulo e o
-      // visitante errado).
-      if (lines[j + 1] && PURE_NUMBER_RE.test(lines[j + 1])) {
+    } else if (NO_SCORE_RE.test(scoreLine)) {
+      j += 1;
+    } else {
+      const sm = scoreLine.match(SCORE_LINE_RE);
+      if (sm) {
         if (status !== 'finished') {
+          // Placar num jogo que não está encerrado: layout estranho —
+          // pula em vez de registrar um resultado que não existe.
           return { match: null, kind: 'skipped', nextIndex: start + 1 };
         }
-        homeScore = Number.parseInt(scoreLine, 10);
-        awayScore = Number.parseInt(lines[j + 1], 10);
-        j += 2;
-      } else {
-        return { match: null, kind: 'skipped', nextIndex: start + 1 };
+        homeScore = Number.parseInt(sm[1], 10);
+        awayScore = Number.parseInt(sm[2], 10);
+        j += 1;
+      } else if (PURE_NUMBER_RE.test(scoreLine)) {
+        // Número isolado onde o placar deveria estar: só vale como
+        // placar em duas linhas ("1" / "0"). Sem o segundo número, o
+        // bloco é pulado — "10" sozinho não é placar e não pode virar
+        // visitante (senão o jogo seria registrado com placar nulo e o
+        // visitante errado).
+        if (lines[j + 1] && PURE_NUMBER_RE.test(lines[j + 1])) {
+          if (status !== 'finished') {
+            return { match: null, kind: 'skipped', nextIndex: start + 1 };
+          }
+          homeScore = Number.parseInt(scoreLine, 10);
+          awayScore = Number.parseInt(lines[j + 1], 10);
+          j += 2;
+        } else {
+          return { match: null, kind: 'skipped', nextIndex: start + 1 };
+        }
       }
     }
   }
@@ -445,16 +496,21 @@ function parseBlock(
   }
   j += 1;
 
-  // Estádio (opcional): linha em MAIÚSCULAS após o visitante. Se a
-  // próxima linha for outro jogo, cabeçalho ou link, não há estádio.
+  // Estádio (opcional): linha após o visitante que não é hora,
+  // cabeçalho, placar nem link (SÚMULA/OFÍCIO/BORDERÔ/VÍDEO). O
+  // estádio nem sempre vem em MAIÚSCULAS na página real ("Rei Pelé
+  // Rio de Janeiro", "Couto Pereira") — por isso aceita título
+  // também, desde que a linha tenha cara de nome.
   let venue: string | null = null;
   const venueLine = lines[j];
   if (
     venueLine &&
     !TIME_RE.test(venueLine) &&
     !DAY_HEADING_RE.test(venueLine) &&
-    venueLine === venueLine.toUpperCase() &&
-    /[A-ZÀ-Ú]/.test(venueLine)
+    !SCORE_REAL_RE.test(venueLine) &&
+    !NO_SCORE_RE.test(venueLine) &&
+    !VENUE_LINK_PREFIX_RE.test(venueLine) &&
+    isTeamNameLine(venueLine)
   ) {
     venue = venueLine;
     j += 1;

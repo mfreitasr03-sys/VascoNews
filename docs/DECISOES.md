@@ -1313,20 +1313,32 @@ também o mês anterior, para não perder resultados do fim do mês
 anterior — 2 requisições nesses dias).
 
 **Parser (`parseFerjMatchesPage`, jsdom + linhas de texto visível):**
-cabeçalhos de dia; hora + palavra de status (`ENCERRADO`/`ADIADO`);
-linha de competição (tem que conter "·"); mandante; placar numa
-linha ("1 0") ou em duas ("1" / "0"); visitante; estádio opcional
-(linha em MAIÚSCULAS). **Um número sozinho ("10") NÃO é placar** —
-o bloco é pulado em vez de adivinhado (e nunca vira visitante).
+cabeçalhos de dia; hora colada ao status quando há status
+(`"15:00ENCERRADO"`, sem espaço — agendado traz só a hora, sem
+palavra); linha de competição (tem que conter "·"); mandante;
+placar REAL `"Nx a M"` (`"1x a 0"`, `"2x a 2"`) — com sufixo de
+pênaltis opcional (`"2x a 2PÊN. (4) x (5)"`, ignorado: vale o
+placar do tempo normal); agendado traz `"xSem placar"` (ausência
+de placar — a linha é consumida e NUNCA vira visitante; uma linha
+com cara de placar no lugar do visitante rejeita o bloco);
+visitante; estádio opcional (linha com cara de nome, em
+MAIÚSCULAS ou título — `"Rei Pelé Rio de Janeiro"` também vale —
+nunca link SÚMULA/OFÍCIO/BORDERÔ/VÍDEO). Os formatos antigos
+(placar `"1 0"` numa linha ou `"1"` / `"0"` em duas) nunca ocorrem
+na página real e seguem só como fallback. **Um número sozinho
+("10") NÃO é placar** — o bloco é pulado em vez de adivinhado (e
+nunca vira visitante).
 **Guarda da competição (`isCariocaSerieA`):** exige ESTADUAL +
-PROFISSIONAL, recusa B1/B2/base/feminino e exige "SÉRIE A" (ou
-rótulo terminado em " A"); env `BOLAO_FERJ_COMPETITION` sobrescreve
-com um trecho exato. **O rótulo EXATO da Série A 2027 ainda não foi
-visto** — a FERJ só cadastra o campeonato em janeiro; quando
-aparecer, confirmar e, se a heurística falhar, ajustar a guarda ou
-o env (sem inventar rótulo antes de ver). Blocos malformados são
-contados em `skipped_blocks`; outras competições, em
-`ignored_other_competitions`.
+PROFISSIONAL, recusa B1/B2/base/feminino e exige "SÉRIE A" com
+fronteira de palavra (a `"SÉRIE A2"` NÃO casa — o `includes`
+antigo aceitava; corrigido na revisão da auditoria da PR #32, F3)
+(ou rótulo terminado em " A"); env `BOLAO_FERJ_COMPETITION`
+sobrescreve com um trecho exato. **O rótulo EXATO da Série A 2027
+ainda não foi visto** — a FERJ só cadastra o campeonato em janeiro;
+quando aparecer, confirmar e, se a heurística falhar, ajustar a
+guarda ou o env (sem inventar rótulo antes de ver). Blocos
+malformados são contados em `skipped_blocks`; outras competições,
+em `ignored_other_competitions`.
 
 **Chave estável (`ferj_key`):** a FERJ não expõe id público de
 partida — a chave é `AAAA-MM-DD|mandante-canonico|visitante-canonico`,
@@ -1376,8 +1388,14 @@ mata-mata sem janela vira 7, 8, 9… na ordem das datas; data longe
 de tudo vira rodada desconhecida e o jogo é pulado com log (nunca
 escrito sem rodada). **Layout mudou?** Se havia blocos com cara de
 jogo e NENHUM foi extraído, a rodada falha com erro claro em vez de
-fingir que o mês está vazio; mês vazio de verdade (0 blocos)
-completa ok — fora da temporada não há jogos mesmo.
+fingir que o mês está vazio; em temporada (jan–mar), NENHUM bloco
+detectado em nenhuma página (0 válidos, 0 ignorados, 0 pulados)
+também falha — mês vazio de verdade (0 blocos) completa ok só fora
+da temporada. **Limite do formato: a visão do mês só renderiza a
+página 1 (~7 dias mais recentes — "Página 1 de 10" no snapshot de
+nov/2026; o total informado, 197 partidas, NÃO está no HTML).** O
+sync diário só precisa dos dias recentes, mas um intervalo sem
+rodar maior que ~7 dias perde resultados.
 
 **Endpoints (`src/server.ts`) — contrato INALTERADO para o workflow:**
 `POST /bolao/admin/sync` (202/409, mesmo `INGEST_TOKEN`) e
@@ -1392,31 +1410,51 @@ resumo JSON. O workflow diário (`.github/workflows/bolao-sync.yml`,
 cron 12:00 UTC = 09:00 BRT, secret `INGEST_TOKEN`, já no repo pela
 PR #31) segue funcionando **sem alteração**.
 
-**Testes em `test/bolao-ferj.test.ts` (20 testes: parser — mês
+**Testes em `test/bolao-ferj.test.ts` (24 testes: parser — mês
 2027-01, dias reais 05/12 e 10/12/2026, placar em duas linhas,
 "10" ambíguo, nomes/chave, guarda da competição, rodadas,
-kickoffIso; cliente — URL + User-Agent, 403, falha de rede, mês
-inválido; migration 014 2x + UNIQUE; sync com fake — semente,
+kickoffIso, regressão nos snapshots reais (s)/(t), "xSem placar"
+e pênaltis (u); cliente — URL + User-Agent, 403, falha de rede,
+mês inválido; migration 014 2x + UNIQUE; sync com fake — semente,
 idempotência, página de janeiro, reconciliação de data, semente
-só no Carioca 2027, página vazia, layout mudado; HTTP —
-503/401/202/409/status com resumo FERJ).** O teste (o) de
-`test/bolao-b2.test.ts` foi retrabalhado para a FERJ (fake FERJ de
-3 jogos/1 resultado; sem chave, página vazia completa ok com 0
-jogos). Fixtures sintéticas em `test/fixtures/ferj-partidas-*.html`,
-modeladas no texto real observado na Central de Jogos em
-2026-12-10 — nunca usar como prova de cobertura real; a prova ao
-vivo é a rodada diária do workflow após o deploy. Bugs encontrados
-pelos testes e corrigidos antes da PR: (1) "Boavista Sport Club" ≠
-"Boavista" na chave canônica duplicava o jogo — stop tokens
-` sport/sports/club` adicionados; (2) número isolado "10" era lido
-como visitante — bloco agora é pulado; (3) `kickoff_date` volta do
-pg como `Date` e todo jogo parecia "data corrigida" no log —
-comparação normalizada para AAAA-MM-DD.
+só no Carioca 2027, página vazia, layout mudado, 0 blocos em
+temporada (v); HTTP — 503/401/202/409/status com resumo FERJ).**
+O teste (o) de `test/bolao-b2.test.ts` foi retrabalhado para a FERJ
+(fake FERJ de 3 jogos/1 resultado; sem chave, página vazia
+completa ok com 0 jogos — fora da temporada). Fixtures sintéticas
+em `test/fixtures/ferj-partidas-*.html`, com as linhas LITERAIS da
+Central de Jogos (hora colada ao status, placar "Nx a M",
+"xSem placar") — nunca usar como prova de cobertura real; a prova
+ao vivo é a rodada diária do workflow após o deploy. **Regressão
+contra a página REAL:** os snapshots da Central de Jogos baixados
+em 2026-12-10 ~03:11 -03 estão copiados byte a byte em
+`test/fixtures/ferj-real-*.html` e os testes (s)/(t) rodam o parser
+sobre eles (mês 11/2026: 21 blocos renderizados detectados, 0
+pulados — o parser antigo devolvia 0/0/0; os 197 informados pela
+página são o total do mês, não o que o HTML renderiza). Bugs
+encontrados pelos testes e corrigidos antes da PR: (1) "Boavista
+Sport Club" ≠ "Boavista" na chave canônica duplicava o jogo — stop
+tokens ` sport/sports/club` adicionados; (2) número isolado "10"
+era lido como visitante — bloco agora é pulado; (3) `kickoff_date`
+volta do pg como `Date` e todo jogo parecia "data corrigida" no
+log — comparação normalizada para AAAA-MM-DD. **Correções da
+auditoria da PR #32, rodada 1 (2026-12-10 ~03:30 -03):** (B1) o
+`TIME_RE` exigia espaço antes do status, mas a página real traz
+"15:00ENCERRADO" — espaço agora opcional; (B2) o placar real é
+"Nx a M" com sufixo de pênaltis opcional e o agendado traz
+"xSem placar" — ambos tratados, e linha com cara de placar nunca
+vira visitante; (B3) as fixtures foram refeitas com as linhas
+literais e os testes (s)/(t) rodam sobre os snapshots reais;
+(F1) 0 blocos detectados em temporada (jan–mar) agora falha alto
+em vez de completar ok; (F3) "SÉRIE A2" não casa mais na guarda;
+(F2) estádio em título também é lido ("Rei Pelé Rio de Janeiro").
 
 **Fragilidades conhecidas:** scraping de HTML — qualquer mudança de
 layout quebra o parser (a guarda de layout falha alto, mas alguém
-precisa olhar e corrigir); rótulo exato da Série A 2027 e ids de
-filtro ainda não vistos (janeiro); horários/estádios exatos só com a
+precisa olhar e corrigir); a visão do mês só renderiza a página 1
+(~7 dias mais recentes) — um intervalo sem rodar maior que ~7 dias
+perde resultados; rótulo exato da Série A 2027 e ids de filtro
+ainda não vistos (janeiro); horários/estádios exatos só com a
 tabela detalhada (início de janeiro de 2027); `robots.txt` 404 —
 nada proíbe expressamente, mas também nada autoriza; a FERJ pode
 bloquear o acesso (403/429 → erro claro, sem retry).

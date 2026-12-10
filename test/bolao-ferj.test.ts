@@ -8,16 +8,16 @@
 //   (a) parser: visão do mês 2027-01 — 5 jogos Série A (3 agendados,
 //       1 encerrado com placar, 1 adiado), 1 bloco malformado pulado
 //       e 1 jogo de outra competição ignorado;
-//   (b) parser: dia real 05/12/2026 (texto observado na FERJ) —
+//   (b) parser: dia real 05/12/2026 (linhas literais da FERJ) —
 //       0 jogos Série A, 1 ignorado (B1), 0 pulados;
-//   (c) parser: dia real 10/12/2026 (texto observado) — 0 jogos,
-//       1 ignorado (base SUB-16), 0 pulados;
-//   (d) parser: placar em duas linhas ("1" / "0") é lido;
+//   (c) parser: dia real 10/12/2026 (linhas literais, com
+//       "xSem placar") — 0 jogos, 1 ignorado (base SUB-16), 0 pulados;
+//   (d) parser: placar em duas linhas ("1" / "0") é lido (fallback);
 //   (e) parser: placar ambíguo numa linha só ("10") NÃO é lido — o
 //       bloco é pulado em vez de adivinhado;
 //   (f) nomes: normalização/canônico — "Vasco da Gama S.A.F" e
 //       "Vasco da Gama" têm a mesma chave; ferj_key estável;
-//   (g) guarda da competição: Série A aceita; B1/B2/base/feminino
+//   (g) guarda da competição: Série A aceita; B1/B2/A2/base/feminino
 //       recusados; override por trecho exato;
 //   (h) rodadas: janelas da Taça Guanabara; mata-mata vira 7, 8, 9...
 //       na ordem das datas; data longe de tudo vira null;
@@ -36,18 +36,36 @@
 //   (o) reconciliação de data: jogo publicado 1 dia depois da data
 //       da semente corrige a linha existente (sem duplicar);
 //   (p) semente NÃO dispara para outra edição; página vazia completa
-//       ok com 0 jogos;
+//       ok com 0 jogos (fora da temporada);
 //   (q) layout mudou (blocos com cara de jogo, nenhum válido) →
 //       ok=false com erro claro e nada escrito;
 //   (r) HTTP: 503/401/202/409 + status com resumo FERJ e
-//       ferj_usage_today.
+//       ferj_usage_today;
+//   (s) REGRESSÃO — snapshots REAIS da Central de Jogos (cópias
+//       byte a byte em test/fixtures/ferj-real-*.html): mês 11/2026
+//       tem 21 blocos renderizados (0 Série A, 21 ignorados, 0
+//       pulados), mês 12/2026 tem 1 agendado (ignorado) e o dia
+//       05/12/2026 tem 1 encerrado B1 (ignorado) — o parser NÃO pode
+//       voltar a 0/0/0 nessas páginas;
+//   (t) REGRESSÃO — snapshots reais com override de competição:
+//       extrai jogos reais (Brasileiro 0x2, B1 1x0, agendado sem
+//       placar, pênaltis 2x2, estádio em título);
+//   (u) parser: "xSem placar" nunca vira visitante; sufixo de
+//       pênaltis ("2x a 2PÊN. (4) x (5)") vale o tempo normal;
+//   (v) sync: 0 blocos em temporada (jan–mar) falha alto; 0 blocos
+//       fora da temporada completa ok; blocos só-ignorados em
+//       temporada completam ok.
 //
 // Nenhum teste aqui faz rede real: o cliente é stubado (fetch
 // injetado) ou substituído por fake via setBolaoFerjSyncClient. As
-// fixtures HTML são SINTÉTICAS, modeladas no texto real observado na
-// Central de Jogos em 2026-12-10 — nunca usar como prova de cobertura
-// real. A prova ao vivo é a rodada diária do workflow (o sync lê a
-// página real 1x/dia).
+// fixtures HTML sintéticas usam as linhas LITERAIS da Central de
+// Jogos (hora colada ao status, placar "Nx a M", "xSem placar") —
+// nunca usar como prova de cobertura real; a prova ao vivo é a
+// rodada diária do workflow (o sync lê a página real 1x/dia). Os
+// snapshots reais (s)/(t) são a prova de que o parser lê a página
+// REAL — mas a página do mês só renderiza a página 1 (~7 dias mais
+// recentes; o total informado, 197 partidas em nov/2026, NÃO está
+// no HTML), por isso (s) conta os 21 blocos renderizados, não 197.
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -92,6 +110,12 @@ function loadFixture(file: string): string {
 const JAN_2027_HTML = () => loadFixture('ferj-partidas-mes-2027-01.html');
 const DAY_2026_12_05_HTML = () => loadFixture('ferj-partidas-dia-2026-12-05.html');
 const DAY_2026_12_10_HTML = () => loadFixture('ferj-partidas-dia-2026-12-10.html');
+// Snapshots REAIS da Central de Jogos (cópias byte a byte das
+// páginas baixadas em 2026-12-10 ~03:11 -03 — ver auditoria da PR
+// #32, rodada 1). A página do mês só renderiza a página 1.
+const REAL_MES_2026_11_HTML = () => loadFixture('ferj-real-mes-2026-11.html');
+const REAL_MES_2026_12_HTML = () => loadFixture('ferj-real-mes-2026-12.html');
+const REAL_DIA_2026_12_05_HTML = () => loadFixture('ferj-real-dia-2026-12-05.html');
 
 /** Fake do cliente da FERJ: serve páginas HTML (parse real) e conta chamadas. */
 class FakeFerjClient implements FerjClient {
@@ -229,6 +253,10 @@ describe('bolão B2.1 — parser FERJ (sem rede)', () => {
     expect(isCariocaSerieA('ESTADUAL · PROFISSIONAL · SÉRIE A')).toBe(true);
     expect(isCariocaSerieA('ESTADUAL · PROFISSIONAL · B1')).toBe(false);
     expect(isCariocaSerieA('ESTADUAL · PROFISSIONAL · B2')).toBe(false);
+    // Regressão (F3): "SÉRIE A2" NÃO é Série A — o includes('serie a')
+    // antigo aceitava (falso positivo confirmado na auditoria).
+    expect(isCariocaSerieA('ESTADUAL · PROFISSIONAL · SÉRIE A2')).toBe(false);
+    expect(isCariocaSerieA('ESTADUAL · SUB-20 · A2')).toBe(false);
     expect(isCariocaSerieA('GUILHERME EMBRY · SUB-16 · BASE')).toBe(false);
     expect(isCariocaSerieA('ESTADUAL · FEMININO · SÉRIE A')).toBe(false);
     expect(isCariocaSerieA('COPA RIO · PROFISSIONAL')).toBe(false);
@@ -262,6 +290,116 @@ describe('bolão B2.1 — parser FERJ (sem rede)', () => {
   it('(j) kickoffIso: data+hora → ISO em -03:00; sem hora → null', () => {
     expect(kickoffIso('2027-01-13', '21:00')).toBe('2027-01-13T21:00:00-03:00');
     expect(kickoffIso('2027-01-13', null)).toBeNull();
+  });
+
+  it('(s) REGRESSÃO — snapshots reais: blocos detectados, nunca 0/0/0', () => {
+    // Mês 11/2026: a página informa "197 partidas encontradas", mas
+    // só renderiza a página 1 (21 blocos, 22–29/11 — ver "Página 1 de
+    // 10" no HTML). Nenhum é Série A (fora de temporada), então todos
+    // são ignorados — mas TÊM de ser detectados: o parser antigo
+    // devolvia 0/0/0 aqui (auditoria da PR #32, B1).
+    const nov = parseFerjMatchesPage(REAL_MES_2026_11_HTML(), { year: 2026, month: 11 });
+    expect(nov.matches).toEqual([]);
+    expect(nov.skippedBlocks).toBe(0);
+    expect(nov.ignoredOtherCompetitions).toBe(21);
+    // Mês 12/2026: 1 agendado (base SUB-16) — ignorado, não perdido.
+    const dec = parseFerjMatchesPage(REAL_MES_2026_12_HTML(), { year: 2026, month: 12 });
+    expect(dec.matches).toEqual([]);
+    expect(dec.skippedBlocks).toBe(0);
+    expect(dec.ignoredOtherCompetitions).toBe(1);
+    // Dia 05/12/2026: 1 encerrado (B1) — ignorado, não perdido.
+    const day = parseFerjMatchesPage(REAL_DIA_2026_12_05_HTML(), { year: 2026, month: 12 });
+    expect(day.matches).toEqual([]);
+    expect(day.skippedBlocks).toBe(0);
+    expect(day.ignoredOtherCompetitions).toBe(1);
+  });
+
+  it('(t) REGRESSÃO — snapshots reais com override: extrai jogos reais', () => {
+    // Brasileiro: 6 blocos; o primeiro é Atlético 0x2 Vasco.
+    const br = parseFerjMatchesPage(REAL_MES_2026_11_HTML(), {
+      year: 2026, month: 11, competition: 'BRASILEIRO · PROFISSIONAL · A',
+    });
+    expect(br.matches.length).toBe(6);
+    expect(br.skippedBlocks).toBe(0);
+    expect(br.ignoredOtherCompetitions).toBe(15);
+    expect(br.matches[0]).toMatchObject({
+      date: '2026-11-29', time: '19:30', status: 'finished',
+      competition: 'BRASILEIRO · PROFISSIONAL · A',
+      homeTeam: 'Atlético Mineiro (MG)', awayTeam: 'Vasco da Gama S.A.F',
+      homeScore: 0, awayScore: 2, venue: 'ARENA MRV',
+    });
+    // Pênaltis: "2x a 2PÊN. (4) x (5)" vale o tempo normal (2x2).
+    const sub20c = parseFerjMatchesPage(REAL_MES_2026_11_HTML(), {
+      year: 2026, month: 11, competition: 'ESTADUAL · SUB-20 · C',
+    });
+    expect(sub20c.matches.length).toBe(2);
+    expect(sub20c.matches[0]).toMatchObject({
+      date: '2026-11-29', homeTeam: 'Barra Mansa F.C', awayTeam: 'S. E. de Búzios',
+      homeScore: 2, awayScore: 2, venue: 'JOAQUIN A FLORES',
+    });
+    // B1, dia 05/12: Serrano 1x0 Niteroiense, com estádio.
+    const b1 = parseFerjMatchesPage(REAL_DIA_2026_12_05_HTML(), {
+      year: 2026, month: 12, competition: 'ESTADUAL · PROFISSIONAL · B1',
+    });
+    expect(b1.matches.length).toBe(1);
+    expect(b1.matches[0]).toMatchObject({
+      date: '2026-12-05', time: '15:00', status: 'finished',
+      homeTeam: 'Serrano F.C', awayTeam: 'Niteroiense Futebol Clube',
+      homeScore: 1, awayScore: 0, venue: 'ESTÁDIO ATÍLIO MAROTTI',
+    });
+    // Agendado de dezembro: "xSem placar" consumido — o visitante é
+    // o Vasco, não a linha do placar; placar null; estádio lido.
+    const ge = parseFerjMatchesPage(REAL_MES_2026_12_HTML(), {
+      year: 2026, month: 12, competition: 'GUILHERME EMBRY · SUB-16 · BASE',
+    });
+    expect(ge.matches.length).toBe(1);
+    expect(ge.matches[0]).toMatchObject({
+      date: '2026-12-10', time: '10:00', status: 'scheduled',
+      homeTeam: 'C.R Flamengo', awayTeam: 'Vasco da Gama S.A.F',
+      homeScore: null, awayScore: null, venue: 'JOSÉ BASTOS PADILHA',
+    });
+    // Estádio em título, não maiúsculas ("Rei Pelé Rio de Janeiro").
+    const copa = parseFerjMatchesPage(REAL_MES_2026_11_HTML(), {
+      year: 2026, month: 11, competition: 'COPA RIO · BASE 11-12-13-14 · COPA',
+    });
+    const sub12 = copa.matches.find(
+      (m) => m.homeTeam.includes('Sub 12') && m.awayTeam.includes('Sub 12'),
+    );
+    expect(sub12).toMatchObject({
+      date: '2026-11-29', homeScore: 2, awayScore: 1,
+      venue: 'Rei Pelé Rio de Janeiro',
+    });
+  });
+
+  it('(u) "xSem placar" nunca vira visitante; pênaltis valem o tempo normal', () => {
+    const scheduledHtml = `<html><body><h3>QUARTA-FEIRA, 13 DE JANEIRO</h3><div>
+      <div>21:00</div>
+      <div>ESTADUAL · PROFISSIONAL · SÉRIE A</div>
+      <div>Vasco da Gama S.A.F</div>
+      <div>xSem placar</div>
+      <div>Madureira Esporte Clube</div>
+      <div>SÃO JANUÁRIO</div></div></body></html>`;
+    const scheduled = parseFerjMatchesPage(scheduledHtml, { year: 2027, month: 1 });
+    expect(scheduled.matches.length).toBe(1);
+    expect(scheduled.matches[0]).toMatchObject({
+      homeTeam: 'Vasco da Gama S.A.F', awayTeam: 'Madureira Esporte Clube',
+      homeScore: null, awayScore: null, venue: 'SÃO JANUÁRIO',
+    });
+    expect(scheduled.skippedBlocks).toBe(0);
+
+    const penaltiesHtml = `<html><body><h3>DOMINGO, 17 DE JANEIRO</h3><div>
+      <div>16:00ENCERRADO</div>
+      <div>ESTADUAL · PROFISSIONAL · SÉRIE A</div>
+      <div>Boavista Sport Club</div>
+      <div>2x a 2PÊN. (4) x (5)</div>
+      <div>Vasco da Gama S.A.F</div>
+      <div>ESTÁDIO ELCYR RESENDE</div></div></body></html>`;
+    const penalties = parseFerjMatchesPage(penaltiesHtml, { year: 2027, month: 1 });
+    expect(penalties.matches.length).toBe(1);
+    expect(penalties.matches[0]).toMatchObject({
+      status: 'finished', homeScore: 2, awayScore: 2,
+    });
+    expect(penalties.skippedBlocks).toBe(0);
   });
 });
 
@@ -666,6 +804,53 @@ describe.skipIf(!dbAvailable)('bolão B2.1 — migration + sync + HTTP (Postgres
       [EDITION_NAME, EDITION_SEASON],
     );
     expect(Number(counts.rows[0].n)).toBe(0);
+  });
+
+  it('(v) 0 blocos em temporada falha alto; fora dela completa ok', async () => {
+    // Em temporada (jan–mar), uma página que responde 200 e não rende
+    // NENHUM bloco (0 válidos, 0 ignorados, 0 pulados) é layout
+    // quebrado — a rodada falha em vez de fingir mês vazio (F1;
+    // regressão da falha silenciosa da auditoria da PR #32).
+    const empty = new FakeFerjClient();
+    const inSeason = await syncBolaoFerj(pool, {
+      client: empty,
+      editionName: EDITION_NAME,
+      seasonLabel: EDITION_SEASON,
+      today: '2027-01-15',
+    });
+    expect(inSeason.ok).toBe(false);
+    expect(inSeason.error).toMatch(/temporada|layout/i);
+    expect(inSeason.fixtures_fetched).toBe(0);
+    const counts = await pool.query<{ n: string }>(
+      `SELECT COUNT(*) AS n FROM bolao_matches m
+        JOIN bolao_editions e ON e.id = m.edition_id
+       WHERE e.name = $1 AND e.season = $2`,
+      [EDITION_NAME, EDITION_SEASON],
+    );
+    expect(Number(counts.rows[0].n)).toBe(0);
+
+    // Mas blocos detectados e só-ignorados (outra competição) em
+    // temporada NÃO falham — a página tinha jogos, só nenhum Série A.
+    const onlyIgnored = new FakeFerjClient({ pages: { '2027-1': DAY_2026_12_05_HTML() } });
+    const ignoredOk = await syncBolaoFerj(pool, {
+      client: onlyIgnored,
+      editionName: EDITION_NAME,
+      seasonLabel: EDITION_SEASON,
+      today: '2027-01-15',
+    });
+    expectSyncOk(ignoredOk);
+    expect(ignoredOk.fixtures_fetched).toBe(0);
+    expect(ignoredOk.ignored_other_competitions).toBe(1);
+
+    // Fora da temporada, página vazia de verdade completa ok (já
+    // pinado em (p); aqui só o contraste explícito com janeiro).
+    const outOfSeason = await syncBolaoFerj(pool, {
+      client: empty,
+      editionName: EDITION_NAME,
+      seasonLabel: EDITION_SEASON,
+      today: '2026-12-10',
+    });
+    expectSyncOk(outOfSeason);
   });
 
   it('(r) HTTP: 503/401/202/409 + status com resumo FERJ e ferj_usage_today', async () => {

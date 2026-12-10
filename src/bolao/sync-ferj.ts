@@ -31,8 +31,10 @@
 //      isCariocaSerieA em ferj.ts). Bloco malformado é pulado e
 //      contado (skipped_blocks); se NENHUM jogo válido for extraído
 //      de páginas que tinham blocos de jogo, a rodada falha com erro
-//      claro (layout da FERJ pode ter mudado) — mês vazio de verdade
-//      (ex.: dezembro, fora da temporada) completa ok com 0 jogos.
+//      claro (layout da FERJ pode ter mudado). Em temporada (jan–mar),
+//      NENHUM bloco detectado em nenhuma página (0 válidos, 0
+//      ignorados, 0 pulados) também falha — mês vazio de verdade só
+//      completa ok fora da temporada (ex.: dezembro).
 //   4. Upsert dos jogos por ferj_key (UNIQUE por (edition_id,
 //      ferj_key) — migration 014): a data da rodada pode andar 1 dia
 //      na tabela detalhada, então, se a chave exata não casar, a
@@ -450,6 +452,20 @@ export async function syncBolaoFerj(
     if (fetched.length === 0 && skippedBlocks > 0) {
       return finish(
         `nenhum jogo valido extraido da FERJ (${skippedBlocks} bloco(s) ignorado(s)); o layout da Central de Jogos pode ter mudado — ver src/bolao/ferj.ts`,
+      );
+    }
+    // Buraco da guarda acima: se a página mudar a ponto de NENHUM
+    // bloco ser detectado (0 válidos, 0 ignorados, 0 pulados), a
+    // rodada completaria ok com 0 jogos — falha silenciosa total (foi
+    // o caso real da auditoria da PR #32, antes da correção do
+    // TIME_RE). Em temporada (jan–mar) isso é layout quebrado: a
+    // Central de Jogos sempre lista partidas nesses meses. Fora da
+    // temporada, 0 blocos pode ser mês vazio de verdade — completa ok.
+    const seasonMonth = m >= 1 && m <= 3;
+    const totalBlocks = fetched.length + skippedBlocks + ignoredOtherCompetitions;
+    if (totalBlocks === 0 && seasonMonth) {
+      return finish(
+        'nenhum bloco de jogo detectado na FERJ em plena temporada (jan-mar); o layout da Central de Jogos pode ter mudado — ver src/bolao/ferj.ts',
       );
     }
 
