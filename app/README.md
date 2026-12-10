@@ -19,7 +19,7 @@ hospedado.
 |---|---|
 | Feed | Clusters do `GET /feed`, cronológico, com filtro por categoria, scroll infinito (cursor do backend) e pull-to-refresh |
 | Vídeos | `GET /videos`, cards com miniatura/duração/canal/data, filtros por canal/categoria/ao vivo, player com iframe oficial do YouTube (ou link, se o embed for bloqueado) |
-| Buscar | `GET /articles?q=` (full-text em português) + filtro por fonte |
+| Buscar | `GET /articles?q=` (full-text em português) + filtro por fonte; tocar num resultado abre o detalhe do artigo |
 | Favoritos | Salvos no aparelho (localStorage) |
 | Config | Tema escuro/claro + alertas por tema (só interface nesta etapa) |
 
@@ -27,6 +27,12 @@ Detalhe do cluster: resumo + todos os artigos do fato, cada um com seu
 link "Ler na fonte original". Cada artigo tem o botão "Ler matéria
 completa": com `full_text`, exibe o texto integral com autor (quando
 houver), fonte e link; sem ele, fica o trecho + link, como antes.
+
+Detalhe do artigo (a partir da busca): o mesmo botão "Ler matéria
+completa" do detalhe do cluster, reutilizado para um artigo avulso —
+inclusive para artigos sem cluster, que o detalhe de cluster nunca
+alcançaria. Sem `full_text`, mostra "Texto completo não disponível para
+esta matéria." + trecho + link.
 
 ## Como rodar
 
@@ -136,7 +142,7 @@ app/
   src/lib/format.ts     <- datas relativas em pt-BR
   src/lib/storage.ts    <- favoritos, alertas, tema (localStorage)
   src/lib/offline.ts    <- cache do feed (IndexedDB)
-  src/components/       <- ClusterCard, ArticleCard, ClusterDetail, ArticleFullText, Skeleton, Disclaimer, VideoCard, VideoPlayer
+  src/components/       <- ClusterCard, ArticleCard, ClusterDetail, ArticleFullText, ArticleDetail, Skeleton, Disclaimer, VideoCard, VideoPlayer
   src/pages/            <- Feed, Vídeos, Busca, Favoritos, Config
   src/styles.css        <- temas escuro (padrão) + claro, mobile-first
   src/videos.css        <- estilos da aba de Vídeos (Etapa 3.7)
@@ -151,3 +157,4 @@ app/
 - LLM real não validado (sem `ANTHROPIC_API_KEY`).
 - Fontes GE/Lance!/UOL/Gazeta e YouTube inativas.
 - Banco local efêmero (re-ingestão é o caminho de recuperação).
+
