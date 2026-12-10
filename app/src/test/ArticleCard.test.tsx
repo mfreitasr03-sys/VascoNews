@@ -13,15 +13,17 @@ const article = {
   category: { slug: 'saf', name: 'SAF' },
 };
 
+const articleWithImage = { ...article, image_url: 'https://exemplo.com/thumb.jpg' };
+
 describe('ArticleCard', () => {
   it('tocar no título ou na miniatura abre o detalhe do artigo', () => {
     const onOpen = vi.fn();
-    render(<ArticleCard article={article} onOpen={onOpen} />);
+    render(<ArticleCard article={articleWithImage} onOpen={onOpen} />);
     fireEvent.click(
       screen.getByRole('button', { name: 'Vasco avança por Kaio César' }),
     );
     expect(onOpen).toHaveBeenCalledTimes(1);
-    expect(onOpen).toHaveBeenCalledWith(article);
+    expect(onOpen).toHaveBeenCalledWith(articleWithImage);
     fireEvent.click(
       screen.getByRole('button', {
         name: 'Abrir detalhe: Vasco avança por Kaio César',
@@ -30,12 +32,30 @@ describe('ArticleCard', () => {
     expect(onOpen).toHaveBeenCalledTimes(2);
   });
 
-  it('o link "Ler na fonte" continua indo para a fonte, sem abrir o detalhe', () => {
+  it('sem foto, não renderiza área de imagem — só o texto da chamada', () => {
     const onOpen = vi.fn();
     render(<ArticleCard article={article} onOpen={onOpen} />);
-    const link = screen.getByRole('link', { name: 'Ler na fonte' });
-    expect(link).toHaveAttribute('href', 'https://exemplo.com/a1');
-    fireEvent.click(link);
-    expect(onOpen).not.toHaveBeenCalled();
+    expect(document.querySelector('img')).toBeNull();
+    expect(document.querySelector('.card-thumb-fallback')).toBeNull();
+    expect(
+      screen.queryByRole('button', {
+        name: 'Abrir detalhe: Vasco avança por Kaio César',
+      }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'Vasco avança por Kaio César' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Trecho curto da matéria.')).toBeInTheDocument();
+    expect(screen.getByText('Vasco Notícias')).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Vasco avança por Kaio César' }),
+    );
+    expect(onOpen).toHaveBeenCalledWith(article);
+  });
+
+  it('não há link para a fonte original', () => {
+    render(<ArticleCard article={articleWithImage} onOpen={() => {}} />);
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.queryByText('Ler na fonte')).not.toBeInTheDocument();
   });
 });

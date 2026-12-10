@@ -4,10 +4,11 @@ import { categoryLabel } from '../types';
 import { formatRelative } from '../lib/format';
 
 // Card de artigo avulso (resultados da busca, GET /articles?q=).
-// Mesma regra do cluster: só título, trecho curto, miniatura e link.
+// Mesma regra do cluster: só título, trecho curto e miniatura.
 // Etapa 3.8b: a miniatura e o título abrem o detalhe do artigo (mesmo
-// padrão do ClusterCard); o link "Ler na fonte" continua indo para a
-// fonte original.
+// padrão do ClusterCard). Não há link para a fonte original (removido na
+// Etapa 3.8d, por decisão do Marlon).
+// Sem foto, não há área de imagem: só o texto da chamada (Etapa 3.8d).
 export function ArticleCard({
   article,
   onOpen,
@@ -35,18 +36,7 @@ export function ArticleCard({
             onError={() => setImgBroken(true)}
           />
         </button>
-      ) : (
-        <button
-          type="button"
-          className="card-thumb-btn"
-          onClick={() => onOpen(article)}
-          aria-label={`Abrir detalhe: ${article.title}`}
-        >
-          <div className="card-thumb-fallback" aria-hidden="true">
-            <span>{categoryLabel(article.category?.slug)}</span>
-          </div>
-        </button>
-      )}
+      ) : null}
       <div className="card-body">
         <div className="card-meta">
           <span className="chip chip-category">
@@ -63,16 +53,6 @@ export function ArticleCard({
         </h2>
         {article.excerpt && <p className="card-summary">{article.excerpt}</p>}
         <p className="card-sources">{article.source.name}</p>
-        <div className="card-actions">
-          <a
-            className="btn btn-primary"
-            href={article.url}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Ler na fonte
-          </a>
-        </div>
       </div>
     </article>
   );

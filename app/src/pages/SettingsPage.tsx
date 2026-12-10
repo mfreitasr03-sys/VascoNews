@@ -85,9 +85,8 @@ export function SettingsPage({
         <img className="about-logo" src="/logo.svg" alt="Vasco News — Portal independente" />
         <p className="page-note">
           Vasco News — portal independente de notícias sobre o Vasco da
-          Gama. Não é oficial e não tem vínculo com o clube. Mostramos apenas
-          título, trecho curto e link para a fonte original; nunca o texto
-          completo. Versão 0.1.0 (Etapa 3).
+          Gama. Não é oficial e não tem vínculo com o clube. Exibimos a
+          matéria completa, com crédito à fonte. Versão 0.1.0 (Etapa 3).
         </p>
         <button type="button" className="btn" onClick={() => setShowFaq(true)}>
           Perguntas frequentes

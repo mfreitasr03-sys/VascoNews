@@ -4,7 +4,7 @@ import { TorcidaPhoto } from '../components/TorcidaPhoto';
 import { HomeView } from '../components/HomeView';
 
 describe('TorcidaPhoto', () => {
-  it('exibe a foto com srcset 390/780, lazy-load e legenda', () => {
+  it('exibe a foto com srcset 390/780, carregamento imediato (eager) e legenda', () => {
     render(<TorcidaPhoto />);
     const img = screen.getByRole('img', {
       name: 'Torcida do Vasco no estádio com bandeira',
@@ -14,24 +14,34 @@ describe('TorcidaPhoto', () => {
       'srcset',
       '/torcida-390.webp 390w, /torcida-780.webp 780w',
     );
-    expect(img).toHaveAttribute('loading', 'lazy');
+    expect(img).toHaveAttribute('loading', 'eager');
     expect(img).toHaveAttribute('decoding', 'async');
     expect(img).toHaveAttribute('width', '780');
     expect(img).toHaveAttribute('height', '519');
     expect(screen.getByText('A torcida no estádio')).toBeInTheDocument();
   });
 
-  it('na home, a foto vem depois da linha de aviso, como último filho', () => {
+  it('na home, a foto abre a home, como primeiro filho, antes do espaço reservado e da linha de aviso', () => {
     render(<HomeView />);
+    const caption = screen.getByText('A torcida no estádio');
+    const figure = caption.closest('figure');
+    if (!figure) throw new Error('figura da foto não encontrada');
+    expect(figure?.parentElement?.firstElementChild).toBe(figure);
     const disclaimer = screen.getByText(
       'Projeto independente, sem vínculo oficial com o Vasco.',
     );
-    const caption = screen.getByText('A torcida no estádio');
     expect(
-      disclaimer.compareDocumentPosition(caption) &
+      figure.compareDocumentPosition(disclaimer) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    const figure = caption.closest('figure');
-    expect(figure?.parentElement?.lastElementChild).toBe(figure);
+    expect(screen.getByText('Espaço reservado')).toBeInTheDocument();
+  });
+
+  it('na home, o card do Sócio Gigante não é mais renderizado', () => {
+    render(<HomeView />);
+    expect(
+      screen.queryByRole('link', { name: 'QUERO SER SÓCIO' }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('SEJA SÓCIO')).not.toBeInTheDocument();
   });
 });

@@ -31,9 +31,6 @@ export function FavoritesPage() {
         <div className="feed-list">
           {favorites.map((f) => (
             <article key={f.id} className="card" aria-label={f.title}>
-              <div className="card-thumb-fallback" aria-hidden="true">
-                <span>{categoryLabel(f.category)}</span>
-              </div>
               <div className="card-body">
                 <div className="card-meta">
                   <span className="chip chip-category">{categoryLabel(f.category)}</span>
@@ -46,16 +43,6 @@ export function FavoritesPage() {
                 {f.summary && <p className="card-summary">{f.summary}</p>}
                 <p className="card-sources">{f.sourceName}</p>
                 <div className="card-actions">
-                  {f.url && (
-                    <a
-                      className="btn btn-primary"
-                      href={f.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      Ler na fonte
-                    </a>
-                  )}
                   <button
                     type="button"
                     className="btn btn-ghost"

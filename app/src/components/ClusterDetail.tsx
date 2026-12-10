@@ -12,8 +12,9 @@ import { SkeletonList } from './Skeleton';
 import { ArticleFullText } from './ArticleFullText';
 
 // Detalhe do cluster: resumo + todos os artigos (fontes) do mesmo fato.
-// Cada artigo tem seu próprio link "Ler na fonte original" e, quando houver
-// texto completo (Etapa 3.8), o botão "Ler matéria completa".
+// Cada artigo tem, quando houver texto completo (Etapa 3.8), o botão
+// "Ler matéria completa". Não há link para a fonte original (removido na
+// Etapa 3.8d, por decisão do Marlon).
 export function ClusterDetail({
   cluster,
   onClose,
@@ -95,7 +96,6 @@ export function ClusterDetail({
             </p>
             <ArticleFullText
               articleId={a.id}
-              url={a.url}
               sourceName={a.source.name}
               publishedAt={a.published_at}
               excerpt={a.excerpt}
