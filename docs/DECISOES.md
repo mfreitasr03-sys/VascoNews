@@ -1263,3 +1263,169 @@ Pendências: B3 (telas + palpites) e B4 (apuração escrevendo scoring
 o resultado aqui e na PR); publicação manual do workflow
 `.github/workflows/bolao-sync.yml` pelo Marlon; env
 `API_FOOTBALL_KEY` no Render.
+
+**Atualização B2.1 (2026-12-09): a D2 foi SUPERADA — ver seção B2.1
+abaixo.** O plano gratuito da API-Football NÃO cobre a temporada
+2027 (prova: rodada manual nº 1 do workflow diário, 2026-12-09
+~22:59 -03 — 0 fixtures, erro "Free plans do not have access to
+this season, try from 2022 to 2024"). A confirmação de cobertura via
+check-coverage ficou sem objeto para 2027. O workflow diário já está
+no repositório (PR #31, merge `2cd7dd4b`, 2026-12-09 ~22:57 -03) e
+segue inalterado na B2.1.
+
+## Bolão — etapa B2.1: jogos e resultados via FERJ (migration 014)
+
+**D2 SUPERSEDED — D2.1: a fonte é a FERJ (decisão de Marlon,
+2026-12-09 ~23:22 -03).** A API-Football (plano gratuito) não cobre
+a temporada 2027 do Carioca: a rodada manual nº 1 do workflow
+(2026-12-09 ~22:59 -03) acordou a API, recebeu 202, mas buscou 0
+fixtures — erro "Free plans do not have access to this season, try
+from 2022 to 2024". É restrição de plano, não dado ausente: esperar
+até janeiro NÃO resolve. O plano pago (Pro, US$ 19/mês, 7.500
+req/dia — preço por pesquisa pública em 2026-11-22, confirmar no
+site do fornecedor antes de qualquer compra) não foi assinado e só
+seria com ordem expressa de Marlon. Marlon escolheu investigar
+outra fonte gratuita e apontou a FERJ; a investigação (relatório em
+`hidden_files/ferj-investigacao-2026-12-09.md`, 2026-12-09 ~23:20
+-03) concluiu **parcialmente viável** e Marlon autorizou construir
+a integração (~23:22 -03).
+
+**Fonte — Central de Jogos da FERJ, oficial e gratuita, sem chave
+nem login:** `https://www.fferj.com.br/partidas` (domínio correto
+com dois Fs; `ferj.com.br` não resolve). Página server-rendered
+(HTML, sem API/JSON/RSS). O sorteio de 2027 (27/11/2026) deu 6
+rodadas com janelas de datas (13/01, 17/01, 20/01, 24/01, 31/01,
+06/02; final 07/03) mas SEM horários nem estádios exatos — a tabela
+detalhada só sai no início de janeiro de 2027 (precedente de 2026).
+Não há outra fonte oficial gratuita; a CBF não publica tabelas de
+estaduais. `robots.txt` retorna 404 (sem proibição nem permissão
+expressa); não foram encontrados termos de uso; a Sportradar é
+parceira comercial de dados da FERJ.
+
+**Cliente (`src/bolao/ferj.ts`):** visão do mês
+(`?visao=mes&mes=<M>&ano=<AAAA>&genero=MASCULINO`; ids de
+campeonato/série/categoria opcionais por env, ainda desconhecidos
+para 2027). User-Agent identifica o projeto (`VascoNewsBot`).
+Timeout de 20 s; SEM retries — 403/429 viram `FerjError` claro e a
+rodada falha em vez de insistir. Contador de uso por data UTC em
+memória. **Orçamento: 1 requisição/dia** (mês corrente; nos dias 1–3
+também o mês anterior, para não perder resultados do fim do mês
+anterior — 2 requisições nesses dias).
+
+**Parser (`parseFerjMatchesPage`, jsdom + linhas de texto visível):**
+cabeçalhos de dia; hora + palavra de status (`ENCERRADO`/`ADIADO`);
+linha de competição (tem que conter "·"); mandante; placar numa
+linha ("1 0") ou em duas ("1" / "0"); visitante; estádio opcional
+(linha em MAIÚSCULAS). **Um número sozinho ("10") NÃO é placar** —
+o bloco é pulado em vez de adivinhado (e nunca vira visitante).
+**Guarda da competição (`isCariocaSerieA`):** exige ESTADUAL +
+PROFISSIONAL, recusa B1/B2/base/feminino e exige "SÉRIE A" (ou
+rótulo terminado em " A"); env `BOLAO_FERJ_COMPETITION` sobrescreve
+com um trecho exato. **O rótulo EXATO da Série A 2027 ainda não foi
+visto** — a FERJ só cadastra o campeonato em janeiro; quando
+aparecer, confirmar e, se a heurística falhar, ajustar a guarda ou
+o env (sem inventar rótulo antes de ver). Blocos malformados são
+contados em `skipped_blocks`; outras competições, em
+`ignored_other_competitions`.
+
+**Chave estável (`ferj_key`):** a FERJ não expõe id público de
+partida — a chave é `AAAA-MM-DD|mandante-canonico|visitante-canonico`,
+onde o nome canônico é o nome normalizado (minúsculas, sem acento
+nem pontuação) sem tokens de 1 letra e sem sufixos de clube
+(`saf/fc/cr/ec/sc/se/aa/ac/futebol/clube/esporte/sociedade/esportiva/sport/sports/club`
+— inclui as formas em inglês porque a página escreve "Boavista
+Sport Club" e a semente "Boavista": sem isso, o mesmo jogo
+duplicava). Ex.: `2027-01-13|vasco da gama|madureira`.
+
+**Migration 014 (`db/migrations/014_bolao_ferj.sql`, idempotente):**
+`kickoff_at` passa a aceitar NULL (jogo sem hora fica sem hora —
+**NUNCA inventar horário**); novas colunas `kickoff_date DATE`
+(data da rodada, mesmo sem hora), `ferj_key TEXT` + índice UNIQUE
+`(edition_id, ferj_key)` e `venue TEXT`. As migrations 011–013 não
+mudam. O cliente da API-Football (`src/bolao/api-football.ts`) e o
+`check-coverage` ficam no código como diagnóstico (não apagados);
+`API_FOOTBALL_KEY` continua no Render sem uso — o sync não a lê
+mais.
+
+**Semente — os 6 jogos do Vasco (só para a edição Campeonato
+Carioca / 2027, nunca para edição de teste ou outro campeonato):**
+Vasco x Madureira 13/01 (São Januário), Boavista x Vasco 17/01,
+Vasco x Botafogo 20/01 (São Januário), Fluminense x Vasco 24/01
+(Maracanã), Americano x Vasco 31/01, Vasco x Portuguesa 06/02 —
+todos com `kickoff_at` NULL e `kickoff_date` da rodada. Estádios só
+onde o sorteio declarou (São Januário rodadas 1 e 3, Maracanã rodada
+4); os demais ficam NULL até a tabela detalhada.
+**Consequência assumida: o travamento de palpites no apito fica
+impreciso até janeiro** (sem hora, não há apito para travar) — a B3
+precisa tratar jogo sem hora (ver pendências).
+
+**Sincronização (`src/bolao/sync-ferj.ts`, idempotente):** resolve a
+edição (nunca toca em `api_league_id`/`api_season`) → semente (só
+Carioca 2027; não duplica nem regride data/hora que a FERJ já
+corrigiu) → busca mês corrente (+ anterior nos dias 1–3) → upsert
+por `ferj_key` + reconciliação de data (mesmos times canônicos num
+raio de ±2 dias corrigem a linha em vez de duplicar — a data da
+rodada pode andar 1 dia na tabela detalhada) → hora preenchida
+quando a FERJ publica (ISO em `-03:00`, sem horário de verão desde
+2019; `COALESCE` nunca apaga hora já conhecida) → resultados dos
+encerrados (`result_source='ferj'`; cancelado só sai de
+'scheduled' — jogo encerrado com resultado não volta para
+cancelado). Rodadas: janelas da Taça Guanabara (R1 13–14/01, R2
+17–18/01, R3 20–21/01, R4 23–24/01, R5 30–31/01, R6 06–07/02);
+mata-mata sem janela vira 7, 8, 9… na ordem das datas; data longe
+de tudo vira rodada desconhecida e o jogo é pulado com log (nunca
+escrito sem rodada). **Layout mudou?** Se havia blocos com cara de
+jogo e NENHUM foi extraído, a rodada falha com erro claro em vez de
+fingir que o mês está vazio; mês vazio de verdade (0 blocos)
+completa ok — fora da temporada não há jogos mesmo.
+
+**Endpoints (`src/server.ts`) — contrato INALTERADO para o workflow:**
+`POST /bolao/admin/sync` (202/409, mesmo `INGEST_TOKEN`) e
+`GET /bolao/admin/sync/status` (mesmo formato) agora rodam a FERJ.
+O status ganha `ferj_usage_today` (`{ date, requests }`); o campo
+`api_usage_today` continua existindo e lê 0. O resumo
+(`BolaoSyncSummary`) ganha `source: 'api-football' | 'ferj'`
+(`'ferj'` aqui), `league_id: null`, `requests_remaining: null` e os
+opcionais `skipped_blocks` / `ignored_other_competitions`. CLI:
+`npm run bolao:sync [-- --force]` (não precisa de chave) imprime o
+resumo JSON. O workflow diário (`.github/workflows/bolao-sync.yml`,
+cron 12:00 UTC = 09:00 BRT, secret `INGEST_TOKEN`, já no repo pela
+PR #31) segue funcionando **sem alteração**.
+
+**Testes em `test/bolao-ferj.test.ts` (20 testes: parser — mês
+2027-01, dias reais 05/12 e 10/12/2026, placar em duas linhas,
+"10" ambíguo, nomes/chave, guarda da competição, rodadas,
+kickoffIso; cliente — URL + User-Agent, 403, falha de rede, mês
+inválido; migration 014 2x + UNIQUE; sync com fake — semente,
+idempotência, página de janeiro, reconciliação de data, semente
+só no Carioca 2027, página vazia, layout mudado; HTTP —
+503/401/202/409/status com resumo FERJ).** O teste (o) de
+`test/bolao-b2.test.ts` foi retrabalhado para a FERJ (fake FERJ de
+3 jogos/1 resultado; sem chave, página vazia completa ok com 0
+jogos). Fixtures sintéticas em `test/fixtures/ferj-partidas-*.html`,
+modeladas no texto real observado na Central de Jogos em
+2026-12-10 — nunca usar como prova de cobertura real; a prova ao
+vivo é a rodada diária do workflow após o deploy. Bugs encontrados
+pelos testes e corrigidos antes da PR: (1) "Boavista Sport Club" ≠
+"Boavista" na chave canônica duplicava o jogo — stop tokens
+` sport/sports/club` adicionados; (2) número isolado "10" era lido
+como visitante — bloco agora é pulado; (3) `kickoff_date` volta do
+pg como `Date` e todo jogo parecia "data corrigida" no log —
+comparação normalizada para AAAA-MM-DD.
+
+**Fragilidades conhecidas:** scraping de HTML — qualquer mudança de
+layout quebra o parser (a guarda de layout falha alto, mas alguém
+precisa olhar e corrigir); rótulo exato da Série A 2027 e ids de
+filtro ainda não vistos (janeiro); horários/estádios exatos só com a
+tabela detalhada (início de janeiro de 2027); `robots.txt` 404 —
+nada proíbe expressamente, mas também nada autoriza; a FERJ pode
+bloquear o acesso (403/429 → erro claro, sem retry).
+
+Pendências: B3 (telas + palpites — tratar jogo sem hora no
+travamento) e B4 (apuração); confirmar o rótulo exato da Série A
+2027 e os ids de filtro quando a FERJ cadastrar o campeonato
+(janeiro) e registrar aqui; acompanhar a 1ª rodada real do workflow
+após o deploy (`GET /bolao/admin/sync/status` — `last_run.source`
+deve ser `'ferj'` e `ok` true); horários da tabela detalhada
+(início de janeiro de 2027) chegam pelo próprio sync (preenchimento
+de hora), sem código novo.
