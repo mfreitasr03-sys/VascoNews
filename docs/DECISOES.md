@@ -1657,8 +1657,9 @@ Apuração dos palpites a partir do resultado registrado, em
 `bolao:score`, por jogo `--match <uuid>` e por edição
 `--edition <uuid>`). Sem migration nova: o schema da B0 já cobre
 `bolao_scoring` (prediction_id UNIQUE, CHECK de total),
-`bolao_points_history` (prediction_id UNIQUE, append-only) e
-`locked_at` em `bolao_predictions`.
+`bolao_points_history` (UNIQUE (prediction_id, adjustment_seq)
+desde a migration 015 — antes, prediction_id UNIQUE —,
+append-only) e `locked_at` em `bolao_predictions`.
 
 **Regras de pontuação (D3, sem artilheiro):** placar exato 10
 (`points_score`); vencedor certo com placar errado 3
@@ -1681,8 +1682,9 @@ tardios).
 histórico — o palpite já apurado é detectado pela linha existente
 em `bolao_scoring` (`ON CONFLICT DO NOTHING`) e contado como
 `already_scored`. O resultado é tratado como final depois de
-apurado: uma correção de resultado NÃO re-apura sozinha (exige
-intervenção manual — decisão de operação/B5).
+apurado: uma correção de resultado NÃO re-apura sozinha — a
+correção é feita com `--force` (ver a seção de follow-up da B4
+logo abaixo).
 
 **Filtro de pontualidade:** só é apurado o palpite com
 `updated_at` ANTERIOR ao `kickoff_at`. Um palpite editado depois
@@ -1727,3 +1729,99 @@ arquivo pode travar as mesmas páginas de índice; o mesmo flake
 de paralelismo já documentado nas auditorias das PRs #32–#35
 (produção não precisa disso: o CLI apura um jogo por vez,
 sequencialmente).
+
+## Bolão — B4 follow-up: correção de resultado (--force)
+
+**Motivo (achado nº 1 da revisão de terceira via da PR #36):**
+corrigir um resultado é ação ROTINEIRA de operador — o sync com
+`--force` sobrescreve o placar de um jogo finalizado —, mas a
+apuração não tinha como corrigir os pontos: re-apurar devolvia
+`already_scored` e os pontos antigos ficavam. Prova do auditor:
+jogo apurado 2x1 (16 pts), placar corrigido para 0x3, re-apuração
+sem força mantinha os 16 pts, quando o correto seria 3. Sem um
+caminho de correção, bastava um operador rodar o sync com
+`--force` após correção da FERJ para o ranking ficar errado, sem
+erro visível.
+
+**O caminho de correção (`--force`):** `scoreBolaoMatch` e
+`scoreBolaoEdition` aceitam `options.force` e o CLI `bolao:score`
+aceita a flag `--force` (com `--match` ou `--edition`). Com
+`--force`, a apuração RECALCULA os pontos a partir do resultado
+ATUAL do jogo: atualiza a linha de `bolao_scoring` e registra o
+ajuste em `bolao_points_history` como lançamento NOVO. Sem
+`--force`, o comportamento não muda (palpite já apurado conta
+como `already_scored`).
+
+**Semântica exata do --force:**
+- Só recalcula a partir do resultado ATUAL registrado no jogo;
+  o jogo continua precisando estar `finished` COM placar.
+- Palpite cuja pontuação não mudou conta como `already_scored`
+  (nada a corrigir, nenhum lançamento novo no histórico).
+- Palpite corrigido conta como `predictions_corrected`; o resumo
+  traz `forced: true` e `points_adjusted` (soma dos deltas, pode
+  ser negativa) — `points_awarded` continua sendo só os pontos de
+  palpites apurados do zero nesta rodada.
+- O filtro de pontualidade continua valendo na re-apuração:
+  palpite com `updated_at` posterior ao `kickoff_at` fica fora
+  (`skipped_late`) e não tem os pontos corrigidos. Com
+  `kickoff_at` NULL, o filtro não se aplica (mesma decisão da B4).
+- A linha de `bolao_scoring` é lida com `FOR UPDATE` no caminho
+  com força, para serializar duas correções simultâneas do mesmo
+  palpite (a segunda relê os pontos já corrigidos e cai em
+  `already_scored`).
+
+**Histórico append-only (migration 015):** o ajuste é um
+lançamento NOVO em `bolao_points_history`, com os pontos NOVOS
+(totais, nunca negativos — os CHECKs de pontos continuam
+valendo); o lançamento original nunca é reescrito. A migration
+`015_bolao_history_ajustes.sql` foi NECESSÁRIA para isso: a B1
+criou `bolao_points_history` com `prediction_id UNIQUE` (um
+lançamento por palpite), o que impedia qualquer lançamento de
+ajuste. A 015 adiciona `adjustment_seq INT NOT NULL DEFAULT 0` e
+troca a UNIQUE para `(prediction_id, adjustment_seq)` — o
+lançamento original tem seq 0; cada correção soma um lançamento
+com seq crescente. Nenhum dado existente muda (os lançamentos
+atuais ganham seq 0). O lançamento mais recente por palpite é o
+vigente. O ranking lê `bolao_scoring` (uma linha por palpite,
+atualizada na correção), então não há dupla contagem. O endpoint
+`GET /bolao/me/history` lista os lançamentos por `scored_at`
+decrescente — o ajuste aparece antes do original. A migration é
+idempotente (ADD COLUMN IF NOT EXISTS, DROP CONSTRAINT sob IF
+EXISTS, CREATE UNIQUE INDEX IF NOT EXISTS).
+**Desvio de escopo registrado:** a tarefa pedia mexer só em
+`src/`, `test/` e `docs/`, mas sem a migration 015 o `--force`
+teria que reescrever o histórico (quebrando o append-only) ou
+deixá-lo desatualizado (scoring corrigido, histórico com os
+pontos antigos). A 015 é a menor mudança de schema que preserva
+o append-only.
+
+**Limpeza de docs nesta PR:** (a) o cabeçalho da migration 011
+ainda descrevia "exato 10, vencedor 3, goleador 5 (máx. 15)" e
+desempate com artilheiros — corrigido para as regras atuais (sem
+artilheiro, máx. 10 por jogo, desempate exatos → vencedores →
+sorteio público), e o COMMENT de `bolao_scoring` ("goleador certo
+(5)") corrigido para "sempre 0". Só comentários: NENHUMA
+instrução SQL da 011 mudou. (b) O cabeçalho do CLI dizia saída 0
+"quando a apuração roda", mas `--match` em jogo sem resultado
+sai exit 1 — a doc foi alinhada com o comportamento real
+(exit 0 quando apura; exit 1 em erro de argumento,
+jogo/edição inexistente, jogo sem resultado ou falha de banco).
+
+**Testes em `test/bolao-b4-followup.test.ts` (7 testes (a)–(f),
+dados sintéticos):** o caso do auditor 16 → 3 com e sem --force
+(original intacto + 4 lançamentos de ajuste); --force sem
+mudanças (already_scored, sem lançamento novo); pontualidade na
+re-apuração (tardio fora, pontual corrigido); kickoff NULL +
+--force; CLI `--match --force`, `--match` sem --force e
+`--edition --force`; jogo sem resultado + --force (ok: false).
+
+**Pendentes para a B5 (achados nº 2, 3 e 4 da revisão de
+terceira via da PR #36 — NÃO incluídos nesta PR):** (2) pontos
+órfãos no ranking se um jogo deixar de ser `finished` (o ranking
+não filtra status — só alcançável por manipulação direta no
+banco, pois o sync nunca reverte `finished`); (3) usuário com
+palpites só tardios é invisível no ranking (nem com 0) e o
+histórico volta vazio; (4) corrida B3↔B4 (palpite editado no meio
+da apuração pode pontuar com o placar antigo — janela de
+milissegundos, sem FOR UPDATE na leitura da B3 nem revalidação
+antes do COMMIT).

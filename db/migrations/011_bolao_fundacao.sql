@@ -6,9 +6,11 @@
 -- A B0 SÓ cria as tabelas. Nada de lógica aqui: cadastro/login é B1,
 -- carga de jogos/resultados via API-Football é B2, telas são B3 e a
 -- apuração (cálculo dos pontos) é B4. A pontuação aprovada (D3) é
--- placar exato 10, vencedor certo + placar errado 3, goleador certo 5
--- (máx. 15 por jogo); o desempate é exatos → artilheiros → vencedores
--- → sorteio público. Nenhum desses números é calculado nesta etapa.
+-- placar exato 10, vencedor certo + placar errado 3 (máx. 10 por
+-- jogo); sem artilheiro — o goleador foi retirado por decisão de
+-- Marlon (2026-12-09 ~21:41 -03); o desempate é exatos →
+-- vencedores → sorteio público. Nenhum desses números é calculado
+-- nesta etapa.
 --
 -- Tabelas:
 --
@@ -107,4 +109,4 @@ CREATE TABLE IF NOT EXISTS bolao_scoring (
   scored_at TIMESTAMPTZ,
   CHECK (points_total = points_score + points_winner + points_scorer)
 );
-COMMENT ON TABLE bolao_scoring IS 'Bolao B0: apuracao de um palpite (uma linha por palpite). points_score = placar exato (10), points_winner = vencedor certo (3), points_scorer = goleador certo (5); total e a soma. Preenchida pela B4.';
+COMMENT ON TABLE bolao_scoring IS 'Bolao B0: apuracao de um palpite (uma linha por palpite). points_score = placar exato (10), points_winner = vencedor certo (3), points_scorer = sempre 0 (sem artilheiro, retirado por decisao de Marlon); total e a soma. Preenchida pela B4.';

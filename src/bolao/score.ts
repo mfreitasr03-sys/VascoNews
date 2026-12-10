@@ -19,8 +19,30 @@
 // histórico — o palpite já apurado é detectado pela linha existente
 // em bolao_scoring (ON CONFLICT DO NOTHING) e contado como
 // already_scored. O resultado é tratado como final depois de
-// apurado: uma correção de resultado NÃO re-apura sozinha (seria
-// preciso intervenção manual — decisão de operação/B5).
+// apurado: uma correção de resultado NÃO re-apura sozinha.
+//
+// CORREÇÃO DE RESULTADO (--force, follow-up da B4, decisão de
+// Marlon, 2026-12-10; achado nº 1 da revisão de terceira via da
+// PR #36): corrigir um resultado é ação ROTINEIRA de operador —
+// o sync com --force sobrescreve o placar de um jogo finalizado —,
+// mas até aqui a apuração não tinha como corrigir os pontos. Com
+// `force: true`, a apuração RECALCULA os pontos a partir do
+// resultado ATUAL do jogo: atualiza a linha de bolao_scoring e
+// registra o ajuste em bolao_points_history como lançamento NOVO
+// (adjustment_seq crescente, com os pontos NOVOS — totais, nunca
+// negativos; o lançamento original nunca é reescrito; o mais
+// recente por palpite é o vigente). A migration 015 criou o
+// adjustment_seq e trocou a UNIQUE de bolao_points_history de
+// (prediction_id) para (prediction_id, adjustment_seq) — sem ela
+// o ajuste não caberia no schema. Sem --force, o comportamento
+// não muda (already_scored). O filtro de pontualidade continua
+// valendo na re-apuração: palpite tardio fica fora (skipped_late)
+// e não tem os pontos corrigidos. Palpite cuja pontuação não
+// mudou conta como already_scored (nada a corrigir, nenhum
+// lançamento novo). O resumo marca forced: true e traz
+// predictions_corrected e points_adjusted (soma dos deltas, pode
+// ser negativa). O ranking lê bolao_scoring (uma linha por
+// palpite, atualizada na correção), então não há dupla contagem.
 //
 // Filtro de pontualidade: só é apurado o palpite com updated_at
 // ANTERIOR ao kickoff_at. Um palpite editado depois do apito fica
@@ -112,39 +134,50 @@ export interface BolaoScoreMatchSummary {
   result: { home_score: number; away_score: number } | null;
   reason: string | null;
   kickoff_null: boolean;
+  forced: boolean;
   predictions_total: number;
   predictions_scored: number;
   predictions_skipped_late: number;
   predictions_already_scored: number;
+  predictions_corrected: number;
   points_awarded: number;
+  points_adjusted: number;
   scored_at: string;
 }
 
 export interface BolaoScoreEditionSummary {
   ok: boolean;
   edition_id: string;
+  forced: boolean;
   matches_total: number;
   matches_scored: number;
   matches_skipped: number;
   predictions_scored: number;
   predictions_skipped_late: number;
   predictions_already_scored: number;
+  predictions_corrected: number;
   points_awarded: number;
+  points_adjusted: number;
   matches: BolaoScoreMatchSummary[];
 }
 
 // Apura UM jogo: pontua cada palpite do jogo a partir do resultado
 // registrado. Só apura jogo 'finished' COM placar; qualquer outro
 // estado devolve ok: false sem escrever nada. Uma transação por
-// jogo: scoring + history + locked_at, ou nada.
+// jogo: scoring + history + locked_at, ou nada. Com
+// `options.force`, recalcula os pontos a partir do resultado ATUAL
+// (correção de resultado — ver o cabeçalho); sem force, palpite já
+// apurado conta como already_scored e nada muda.
 export async function scoreBolaoMatch(
   pool: pg.Pool,
   matchId: string,
   now: Date = new Date(),
+  options: { force?: boolean } = {},
 ): Promise<BolaoScoreMatchSummary> {
   if (!UUID_RE.test(matchId)) {
     throw new Error('match_id invalido (UUID esperado)');
   }
+  const force = options.force === true;
   const scoredAt = now.toISOString();
   const { rows: matchRows } = await pool.query<BolaoScoreMatchRow>(
     `SELECT id, edition_id, status, home_score, away_score, kickoff_at
@@ -155,7 +188,18 @@ export async function scoreBolaoMatch(
   if (!match) {
     throw new Error('jogo nao encontrado');
   }
-  const base: Omit<BolaoScoreMatchSummary, 'ok' | 'reason' | 'predictions_total' | 'predictions_scored' | 'predictions_skipped_late' | 'predictions_already_scored' | 'points_awarded'> = {
+  const base: Omit<
+    BolaoScoreMatchSummary,
+    | 'ok'
+    | 'reason'
+    | 'predictions_total'
+    | 'predictions_scored'
+    | 'predictions_skipped_late'
+    | 'predictions_already_scored'
+    | 'predictions_corrected'
+    | 'points_awarded'
+    | 'points_adjusted'
+  > = {
     match_id: match.id,
     edition_id: match.edition_id,
     result:
@@ -163,6 +207,7 @@ export async function scoreBolaoMatch(
         ? { home_score: match.home_score, away_score: match.away_score }
         : null,
     kickoff_null: match.kickoff_at === null,
+    forced: force,
     scored_at: scoredAt,
   };
   // Só jogo finalizado COM placar é apurável. Jogo agendado,
@@ -176,7 +221,9 @@ export async function scoreBolaoMatch(
       predictions_scored: 0,
       predictions_skipped_late: 0,
       predictions_already_scored: 0,
+      predictions_corrected: 0,
       points_awarded: 0,
+      points_adjusted: 0,
     };
   }
   const resultHome = match.home_score;
@@ -197,11 +244,15 @@ export async function scoreBolaoMatch(
     let scored = 0;
     let skippedLate = 0;
     let alreadyScored = 0;
+    let corrected = 0;
     let pointsAwarded = 0;
+    let pointsAdjusted = 0;
     for (const pred of predictions) {
       // Filtro de pontualidade: palpite editado depois do apito
       // fica fora da apuração. Com kickoff_at NULL o filtro não se
-      // aplica (decisão documentada no cabeçalho).
+      // aplica (decisão documentada no cabeçalho). O filtro vale
+      // também na re-apuração com --force: o tardio continua fora
+      // e não tem os pontos corrigidos.
       if (kickoffAt !== null && new Date(pred.updated_at).getTime() >= kickoffAt.getTime()) {
         skippedLate += 1;
         await client.query(
@@ -211,6 +262,93 @@ export async function scoreBolaoMatch(
         continue;
       }
       const points = computeBolaoPoints(pred.home_score, pred.away_score, resultHome, resultAway);
+      if (force) {
+        // Correção de resultado: recalcula a partir do resultado
+        // ATUAL. A linha de scoring é lida com FOR UPDATE para
+        // serializar duas correções simultâneas do mesmo palpite:
+        // a segunda espera, relê os pontos já corrigidos e cai em
+        // already_scored (sem violar a UNIQUE de history).
+        const { rows: existingRows } = await client.query<{
+          points_total: number;
+          points_score: number;
+          points_winner: number;
+          points_scorer: number;
+        }>(
+          `SELECT points_total, points_score, points_winner, points_scorer
+             FROM bolao_scoring WHERE prediction_id = $1 FOR UPDATE`,
+          [pred.id],
+        );
+        const existing = existingRows[0] ?? null;
+        if (existing) {
+          if (
+            existing.points_total === points.points_total &&
+            existing.points_score === points.points_score &&
+            existing.points_winner === points.points_winner &&
+            existing.points_scorer === points.points_scorer
+          ) {
+            // Nada mudou: não há o que corrigir, nenhum lançamento
+            // novo no histórico.
+            alreadyScored += 1;
+            await client.query(
+              'UPDATE bolao_predictions SET locked_at = COALESCE(locked_at, $2) WHERE id = $1',
+              [pred.id, lockedAt],
+            );
+            continue;
+          }
+          // Os pontos mudaram: atualiza o scoring (uma linha por
+          // palpite — o ranking lê daqui) e registra o ajuste
+          // como lançamento NOVO no histórico (adjustment_seq
+          // crescente, com os pontos NOVOS). O lançamento
+          // original nunca é reescrito.
+          await client.query(
+            `UPDATE bolao_scoring
+                SET points_total = $2, points_score = $3,
+                    points_winner = $4, points_scorer = $5, scored_at = $6
+              WHERE prediction_id = $1`,
+            [
+              pred.id,
+              points.points_total,
+              points.points_score,
+              points.points_winner,
+              points.points_scorer,
+              scoredAt,
+            ],
+          );
+          const { rows: seqRows } = await client.query<{ max_seq: string | null }>(
+            'SELECT MAX(adjustment_seq) AS max_seq FROM bolao_points_history WHERE prediction_id = $1',
+            [pred.id],
+          );
+          const seq = (seqRows[0].max_seq === null ? -1 : Number(seqRows[0].max_seq)) + 1;
+          await client.query(
+            `INSERT INTO bolao_points_history
+               (user_id, edition_id, match_id, prediction_id, adjustment_seq,
+                points_total, points_score, points_winner, points_scorer, scored_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+            [
+              pred.user_id,
+              match.edition_id,
+              match.id,
+              pred.id,
+              seq,
+              points.points_total,
+              points.points_score,
+              points.points_winner,
+              points.points_scorer,
+              scoredAt,
+            ],
+          );
+          await client.query(
+            'UPDATE bolao_predictions SET locked_at = COALESCE(locked_at, $2) WHERE id = $1',
+            [pred.id, lockedAt],
+          );
+          corrected += 1;
+          pointsAdjusted += points.points_total - existing.points_total;
+          continue;
+        }
+        // Sem linha de apuração: cai no caminho normal (insert)
+        // logo abaixo — um palpite sem scoring é apurado do zero,
+        // com ou sem --force.
+      }
       const { rows: scoringRows } = await client.query<{ id: string }>(
         `INSERT INTO bolao_scoring
            (prediction_id, points_total, points_score, points_winner, points_scorer, scored_at)
@@ -230,10 +368,10 @@ export async function scoreBolaoMatch(
       }
       await client.query(
         `INSERT INTO bolao_points_history
-           (user_id, edition_id, match_id, prediction_id,
+           (user_id, edition_id, match_id, prediction_id, adjustment_seq,
             points_total, points_score, points_winner, points_scorer, scored_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         ON CONFLICT (prediction_id) DO NOTHING`,
+         VALUES ($1, $2, $3, $4, 0, $5, $6, $7, $8, $9)
+         ON CONFLICT (prediction_id, adjustment_seq) DO NOTHING`,
         [
           pred.user_id,
           match.edition_id,
@@ -262,7 +400,9 @@ export async function scoreBolaoMatch(
       predictions_scored: scored,
       predictions_skipped_late: skippedLate,
       predictions_already_scored: alreadyScored,
+      predictions_corrected: corrected,
       points_awarded: pointsAwarded,
+      points_adjusted: pointsAdjusted,
     };
   } catch (err) {
     await client.query('ROLLBACK');
@@ -281,10 +421,12 @@ export async function scoreBolaoEdition(
   pool: pg.Pool,
   editionId: string,
   now: Date = new Date(),
+  options: { force?: boolean } = {},
 ): Promise<BolaoScoreEditionSummary> {
   if (!UUID_RE.test(editionId)) {
     throw new Error('edition_id invalido (UUID esperado)');
   }
+  const force = options.force === true;
   const { rows: editionRows } = await pool.query<{ id: string }>(
     'SELECT id FROM bolao_editions WHERE id = $1',
     [editionId],
@@ -305,9 +447,11 @@ export async function scoreBolaoEdition(
   let predictionsScored = 0;
   let predictionsSkippedLate = 0;
   let predictionsAlreadyScored = 0;
+  let predictionsCorrected = 0;
   let pointsAwarded = 0;
+  let pointsAdjusted = 0;
   for (const m of matches) {
-    const summary = await scoreBolaoMatch(pool, m.id, now);
+    const summary = await scoreBolaoMatch(pool, m.id, now, { force });
     summaries.push(summary);
     if (summary.ok) {
       scored += 1;
@@ -317,18 +461,23 @@ export async function scoreBolaoEdition(
     predictionsScored += summary.predictions_scored;
     predictionsSkippedLate += summary.predictions_skipped_late;
     predictionsAlreadyScored += summary.predictions_already_scored;
+    predictionsCorrected += summary.predictions_corrected;
     pointsAwarded += summary.points_awarded;
+    pointsAdjusted += summary.points_adjusted;
   }
   return {
     ok: true,
     edition_id: editionId,
+    forced: force,
     matches_total: matches.length,
     matches_scored: scored,
     matches_skipped: skipped,
     predictions_scored: predictionsScored,
     predictions_skipped_late: predictionsSkippedLate,
     predictions_already_scored: predictionsAlreadyScored,
+    predictions_corrected: predictionsCorrected,
     points_awarded: pointsAwarded,
+    points_adjusted: pointsAdjusted,
     matches: summaries,
   };
 }
