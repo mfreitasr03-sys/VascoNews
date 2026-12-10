@@ -3,7 +3,7 @@ import { defineConfig } from 'vitest/config';
 import { VitePWA } from 'vite-plugin-pwa';
 
 // PWA: service worker gerado pelo Workbox (vite-plugin-pwa).
-// - Rotas da API (/feed, /articles, /clusters, /sources, /categories):
+// - Rotas da API (/feed, /articles, /clusters, /sources, /categories, /videos):
 //   NetworkFirst com fallback para o cache (1 dia) — o feed já visto
 //   continua legível offline; nada é servido como se fosse novo.
 // - Imagens (miniaturas das fontes): CacheFirst (7 dias).
@@ -40,7 +40,7 @@ export default defineConfig({
         runtimeCaching: [
           {
             // Qualquer origem da API (o app aponta para ela por VITE_API_URL).
-            urlPattern: /^https?:\/\/[^/]+\/(feed|articles|clusters|sources|categories|api\/)/,
+            urlPattern: /^https?:\/\/[^/]+\/(feed|articles|clusters|sources|categories|videos|api\/)/,
             handler: 'NetworkFirst',
             options: {
               cacheName: 'vasco-api',

@@ -14,6 +14,10 @@ export interface SourceConfig {
   note?: string;
   channel_handle?: string;
   channel_id?: string;
+  // Filtro de Fonte (só Netvasco, migration 010): veículos primários
+  // aceitos no marcador "Fonte:" do item ("ge", "x", "lance", "uol",
+  // "gazeta"). Ausente = sem filtro (todas as matérias entram).
+  allowed_fonte?: string[];
 }
 
 export interface AppConfig {

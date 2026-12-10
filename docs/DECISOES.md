@@ -888,3 +888,1130 @@ sub-segundo. O HIT (cache TTL 60 s, PR #20) continua ~0,4 s. A
 medição local prova a eliminação do N+1 e a identidade das respostas;
 o número final em produção precisa ser medido no deploy (o alvo do
 plano é MISS `limit=20` < 1,5 s e `limit=50` < 3,0 s).
+
+## Netvasco como 10ª fonte, com filtro de Fonte e só fonte primária (2026-12-09)
+
+Decisão do Marlon (2026-12-09 ~10:47 -03): buscar do Netvasco, mas
+selecionar apenas o que ele republica de X, GE/Vasco, Lance, UOL e
+Gazeta. E observação dele (~10:48 -03, primordial): no Vasco News,
+essas matérias indicam APENAS a fonte primária (o veículo original),
+NUNCA "Netvasco" — o Netvasco é só o canal de coleta, invisível ao
+leitor.
+
+O que foi verificado ao vivo em 2026-12-09 (~10:42 -03): o feed
+https://www.netvasco.com.br/news/rss.xml existe e funciona (HTTP 200,
+RSS 2.0, canal "NETVASCO - Últimas Notícias", 42 itens, atualizado
+10:32 -03). Os 404 de 2026-12-08 foram nos caminhos errados (/rss.xml,
+/feed); o feed real é /news/rss.xml, linkado na home. O robots.txt do
+Netvasco bloqueia só Bingbot/AhrefsBot/SemrushBot/MJ12bot — sem
+bloqueio genérico, e o check de robots.txt existente passa.
+
+Como a seleção funciona: o feed do Netvasco não traz a origem num
+campo do RSS — cada item traz "Fonte: <nome>" no fim do corpo da
+descrição (47 ocorrências em 42 itens). O filtro (src/ingest/fonte.ts,
+só para fontes com `allowed_fonte` em config) extrai o marcador,
+normaliza (minúsculas, sem acentos) e casa com a allow-list
+["ge", "x", "lance", "uol", "gazeta"]. Vale o ÚLTIMO marcador: os
+itens com mais de um (3 de 43) trazem um "Fonte:" por bloco de mídia
+embutido, e o último é a linha de crédito que fecha o corpo; nos 3
+casos, todos os marcadores eram da mesma família, então a escolha não
+muda nenhuma admissão hoje. Item sem marcador é descartado (origem
+não comprovável). Descarte contado como `skippedFonte` (log +
+/ingestion/status). Janela de 09/12: GE 7, X ~15, NETVASCO 4,
+Instagram ~7, Youtube ~5, VDG-Cast 1, site oficial 1, Jogada10 1,
+FFSERJ 2 — Lance, UOL e Gazeta: ZERO como Fonte (Lance citado no
+corpo 4x, sem o marcador). Eles só entram quando o Netvasco
+republicar algo deles com a Fonte marcada.
+
+Fonte primária (migration 010, `articles.primary_source` +
+`primary_source_raw`): a chave do veículo ("ge" | "x" | "lance" |
+"uol" | "gazeta") + o texto completo do marcador, para
+rastreabilidade do crédito (art. 46, I, a). O `source_id` interno
+continua `netvasco` (a estatística de ingestão por fonte não se
+mistura com a do veículo). A API exibe a primária no lugar do
+Netvasco (`source` + campo `primary_source`, em detalhe, feed e
+detalhe do cluster) — o front atual já mostra o nome certo sem
+mudança. Para itens X, o jornalista ("X do jornalista Jorge
+Nicola/..." → "Jorge Nicola") vai para `original_author` quando o
+RSS não traz autor. O texto completo (PR #25) coleta a página do
+Netvasco como qualquer artigo visível, com o crédito autor + fonte
+primária + link.
+
+Limites honestos: o marcador é texto livre — um formato novo de
+"Fonte:" pode não casar e ficar de fora (registrado em log, não
+silencioso). Do X, o conteúdo chega de segunda mão: o link "Ler na
+fonte original" aponta para o Netvasco, não para o post. O filtro
+de fonte (source=) do app lista o Netvasco em /sources, mas os
+artigos carregam o slug da primária — filtrar por "netvasco" não os
+traz; é follow-up do front, não desta PR. Itens do Netvasco podem
+duplicar histórias já no feed via ESPN/Jogada10 (mesma pauta, URL
+diferente) — dedup trata URL/título idêntico, cluster agrupa mesmo
+fato; esperado.
+
+Pendente (Marlon, 2026-12-09 ~10:47 -03): "em breve vamos excluir a
+tag de ver na fonte original" — remoção do link "Ler na fonte
+original" (front, futuro, NÃO implementado aqui). Atenção: o link
+faz parte do crédito do art. 46, I, a (menção da publicação de onde
+foi transcrito) — ao remover, manter ao menos a menção textual de
+fonte e autor.
+
+## Bolão — etapa B0: fundação de dados (migration 011)
+
+Decisões D1–D6 de Marlon, 2026-12-09 (plano "Plano do Bolão — Vasco
+News"): login com Facebook (D1, conta a criar); fonte de resultados
+API-Football plano gratuito (D2); regras complementares + desempate
+aprovados (D3); Marlon paga a 1ª edição (D4); estreia no Campeonato
+Carioca, janeiro (D5); só maiores de 18 anos (D6). Pontuação: placar
+exato 10, vencedor certo + placar errado 3 (máx. 10 por jogo); empate
+previsto com placar errado = 3.
+
+**Retirada do autor do gol (decisão de Marlon, 2026-12-09 ~21:41
+-03):** sem escolha de jogador/artilheiro por jogo e sem bônus de 5
+pontos (a D3 original previa goleador certo 5, máx. 15 por jogo).
+As regras D3 sobre artilheiro (bônus conta uma vez, jogadores dos
+dois times, gol contra não conta) ficam SEM EFEITO. As colunas
+`bolao_predictions.scorer_player_id`,
+`bolao_scoring.points_scorer` e `bolao_points_history.points_scorer`
+e a tabela `bolao_match_players` permanecem no schema (B0/B1, já
+mergeados) como RESERVADAS, sem uso por enquanto: a B2 não as
+alimenta, o ranking não usa mais o critério de artilheiro e a B4
+(futura) não apurará bônus de goleador. O histórico
+(`GET /bolao/me/history`) continua devolvendo `points_scorer` (espelho
+da coluna B0, sempre 0) — remoção do campo fica para uma limpeza
+futura do schema, se Marlon decidir.
+
+A B0 SÓ cria as tabelas (`db/migrations/011_bolao_fundacao.sql`,
+idempotente): `bolao_editions` (uma por campeonato por temporada;
+status draft/open/closed), `bolao_matches` (placar sempre os dois
+lados juntos ou NULL nos dois; home ≠ away; status
+scheduled/finished/cancelled), `bolao_match_players` (jogadores dos
+dois times por jogo; unique por jogo+jogador), `bolao_predictions`
+(um palpite por usuário por jogo; `scorer_player_id` NULL — coluna
+reservada, sem uso após a retirada do artilheiro, ver acima;
+`locked_at` para o travamento no apito) e
+`bolao_scoring` (uma linha por palpite; total = soma dos componentes).
+FKs com ON DELETE CASCADE (edição → jogos → jogadores / palpites →
+apuração) e ON DELETE SET NULL no goleador.
+
+Invariantes que o schema não expressa e ficam para a lógica (B3/B4):
+palpite só muda antes do apito; maioridade (D6) é verificada no
+cadastro (B1). (A regra do goleador — "o goleador escolhido deve ser
+jogador do MESMO jogo" — ficou SEM EFEITO com a retirada do
+artilheiro.) O cálculo dos pontos é B4, não B0.
+Testes em `test/bolao-b0.test.ts` (7 testes: migration 2x, constraints,
+unique de palpite, soma da apuração, cascata).
+
+## Bolão — etapa B1: cadastro (migration 012)
+
+**D1 v3 — identidade via Supabase Auth (GoTrue), não login com
+Facebook.** A D1 original (2026-12-09) previa login com Facebook, mas
+"recuperar senha" precisa enviar e-mail e o backend não tem nenhum
+serviço de e-mail; o Supabase Auth envia confirmação e recuperação
+gratuitamente no plano Free. O front usa o Supabase Auth JS
+diretamente (signUp / signIn / resetPasswordForEmail); o backend
+NUNCA recebe nem armazena senha. O projeto Supabase é o "VascoNews"
+(sa-east-1). Pendência do Marlon: no dashboard Supabase →
+Authentication → URL Configuration → Site URL + Redirect URLs
+incluindo o app, para o link de recuperação de senha funcionar; e
+adicionar `SUPABASE_URL` + `SUPABASE_ANON_KEY` nas env vars do
+Render. A anon key é pública (vai no front também) — mesmo assim,
+nunca vai no repo, no chat ou na PR.
+
+Verificação do token no backend (`src/bolao/auth.ts`): GET
+`${SUPABASE_URL}/auth/v1/user` com `apikey: <anon>` +
+`Authorization: Bearer <token>` — autoritativo tanto para HS256
+quanto ES256, sem gerir segredo JWT. **SEM cache de verificação
+(decisão B1, correção da auditoria da PR #29):** o token é
+verificado no endpoint do Supabase Auth a CADA requisição
+autenticada. Uma versão anterior guardava o resultado por 60 s em
+memória (por hash SHA-256 do token); nesse intervalo um token
+revogado (logout / troca de senha / revogação no dashboard)
+continuava sendo aceito. Trade-off aceito: uma chamada HTTPS extra
+por requisição autenticada (latência de ida e volta ao Supabase)
+em troca de revogação com efeito imediato — nenhuma aceitação de
+token revogado. O verificador é injetável (`setAuthVerifier`)
+para os testes usarem stub sem rede. Sem `SUPABASE_URL` ou
+`SUPABASE_ANON_KEY`, os endpoints autenticados respondem 503 (mesmo
+padrão do `INGEST_TOKEN` ausente); sem token ou token inválido, 401.
+Mapeamento: `public.users.id = auth.users.id` (sub do JWT);
+`POST /bolao/profile` faz o upsert (id=sub, e-mail do JWT). Se o
+e-mail já existir em `users` com OUTRO id, 409 — nunca fazer link
+por e-mail (risco de sequestro de conta). A corrida entre o
+pré-cheque de e-mail e o INSERT (dois POSTs simultâneos com o
+mesmo e-mail) também responde 409: o erro PG 23505 (unique
+violation de `users.email`) é mapeado para 409 no catch, nunca
+500. E o upsert NUNCA sobrescreve o e-mail existente com NULL: se
+o JWT vier sem e-mail, o e-mail já cadastrado é preservado
+(`COALESCE(EXCLUDED.email, users.email)`).
+
+Migration 012 (`db/migrations/012_bolao_cadastro.sql`, idempotente):
+(a) `users` ganha `name`, `phone`, `age_confirmed` (BOOLEAN NOT NULL
+DEFAULT FALSE) e `age_confirmed_at`, com CHECK exigindo nome +
+telefone só quando `age_confirmed` é true — os testes da B0 (users
+só com e-mail) continuam passando — e CHECK limitando o nome a 120
+caracteres; a checagem de existência de cada CHECK filtra pela
+tabela certa (`pg_constraint` + `pg_class`/`conrelid`), para um
+constraint homônimo em outra tabela não fazer a migration pular a
+criação nesta; (b) `bolao_points_history`
+(append-only, um lançamento por palpite apurado —
+`prediction_id` UNIQUE, total = soma, `scored_at`) — a B4 escreverá
+`bolao_scoring` + history na mesma transação; (c) RLS habilitado em
+`users` + 6 tabelas do bolão, com policies para `authenticated`
+(usando `auth.uid()`) e `anon`, e os GRANTs correspondentes.
+
+**RLS é defesa em profundidade, não o isolamento principal.** O
+pool do backend conecta como `postgres`, que bypassa o RLS
+(superusuário/dono da tabela); o isolamento no caminho Fastify é
+garantido pelo filtro `user_id = sub` em cada query. O RLS protege
+o caminho PostgREST (o front nunca escreve nessas tabelas direto;
+só o servidor escreve scoring/history). Regras: `authenticated`
+lê/altera só a própria linha em `users` e só os próprios palpites;
+scoring/history são SÓ leitura para o dono (sem insert/update/delete
+para `authenticated`); catálogo (editions/matches/match_players) é
+leitura para `authenticated` e `anon`. `anon` NÃO tem acesso a
+nenhuma tabela pessoal. Como o banco local não tem os roles nem
+`auth.uid()`, a migration cria os roles `authenticated`/`anon` se
+não existirem, cria o shim `auth.uid()` (lendo
+`request.jwt.claims` → sub) SOMENTE se a função ainda não existir
+(nunca sobrescreve a do Supabase) e dá os GRANTs necessários.
+
+Endpoints (`src/server.ts`, com alias `/api/`):
+`POST /bolao/profile` (auth; cria/atualiza nome, telefone e
+confirmação 18+ — validações 400: nome entre 2 e 120 caracteres,
+telefone formato básico BR, `age_confirmed` deve ser true — D6;
+devolve o perfil do próprio usuário); `GET /bolao/me` (auth; 404 se o perfil
+ainda não foi criado); `GET /bolao/me/history` (auth; join history +
+matches, vazio até a B4 preencher; `limit` 1–100, padrão 20);
+`GET /bolao/ranking` (público; exige `edition_id` UUID válido;
+posição + nome de exibição + pontos, agregando `bolao_scoring` via
+predictions→usuário e matches→edição; desempate total DESC, exatos
+DESC, vencedores DESC — sem o critério de artilheiro, retirado por
+decisão de Marlon, 2026-12-09 ~21:41 -03, com a correção incluída na
+PR da B2; NUNCA e-mail/telefone; cache de 60 s como as demais
+listas públicas). Quem ainda não completou o perfil aparece no
+ranking como "Torcedor vascaíno". Só entram no ranking usuários com
+ao menos um palpite apurado. (Detalhe: com total = soma dos
+componentes, fixar total + exatos determina os vencedores — o
+desempate por vencedores nunca muda a ordem sozinho; ele existe por
+fidelidade à ordem D3. O NOME NÃO DESEMPATA: empate total (mesmo
+total, mesmos exatos, mesmos vencedores) = MESMA posição, ex aequo,
+via RANK() — decisão de Marlon, 2026-12-09 ~22:00 -03, com a
+correção incluída na PR da B2. O empate persistente é decidido por
+SORTEIO PÚBLICO conforme o regulamento; o procedimento do sorteio
+fica para a B5/lançamento — ver seção B2.)
+
+Testes em `test/bolao-b1.test.ts` (14 testes: migration 2x + RLS,
+profile 400/409, isolamento, RLS nível banco como
+`authenticated`/`anon`, history vazio/preenchido, ranking com
+desempate e sem PII, 401/503, e as 5 correções da auditoria da
+PR #29 — nome com 121 caracteres → 400, upsert sem e-mail no JWT
+preserva o e-mail, corrida 409 via unique violation simulada,
+migration 012 reaplicada 2x com a checagem por tabela e o CHECK de
+120 caracteres, e token revogado rejeitado imediatamente sem cache).
+
+Pendências: B2 (carga de jogos/resultados via API-Football — ver seção
+abaixo, implementada), B3 (telas + palpites) e B4 (apuração escrevendo
+scoring + history na mesma transação); no dashboard Supabase, Site URL
++ Redirect URLs e as env vars no Render (acima).
+
+## Bolão — etapa B2: jogos e resultados via API-Football (migration 013)
+
+**Revisão — retirada do autor do gol (decisão de Marlon, 2026-12-09
+~21:41 -03, antes do merge desta PR):** sem escolha de
+jogador/artilheiro por jogo, sem bônus de 5 pontos (máx. 10 por
+jogo) e sem busca de eventos de gol nem de escalações — o sync
+carrega jogos + resultado oficial apenas. A migration 013 perdeu a
+alínea (c) (`goals_scored`); o check-coverage verifica só liga +
+jogos/resultados (2 requisições); o desempate do ranking perdeu o
+critério de artilheiro (total → exatos → vencedores) — a
+correção do ranking (endpoint da B1, já mergeado) entra nesta
+mesma PR porque a B2 mexe no mesmo domínio. `bolao_match_players`
+fica sem uso por enquanto (reservada, ver B0 acima).
+
+**Desempate final por sorteio público (decisão de Marlon, 2026-12-09
+~22:00 -03, antes do merge desta PR):** o nome NÃO é critério de
+desempate do ranking. Usuários totalmente empatados (mesmo total,
+mesmos exatos, mesmos acertos de vencedor) ficam com a MESMA
+posição (ex aequo), calculada por `RANK()` no endpoint
+`GET /bolao/ranking` — nenhuma ordem fabricada. O empate persistente
+é decidido por sorteio público conforme o regulamento. O
+procedimento do sorteio (como é feito, quando, e como o resultado é
+registrado) fica para a B5/lançamento; NÃO há endpoint de sorteio
+nem mecanismo de registro nesta PR. Se um registro do resultado do
+sorteio se mostrar indispensável, ele é follow-up para decisão de
+Marlon — não implementado por conta própria.
+
+**D2 — fonte de resultados é a API-Football, plano gratuito**
+(100 requisições/dia, 10/min, sem cartão; base
+`https://v3.football.api-sports.io/`, header `x-apisports-key`).
+Conta gratuita criada por Marlon em 2026-12-09 ~20:44 -03; a chave
+fica no painel da API-Football e vai como env `API_FOOTBALL_KEY` no
+Render. **A chave NUNCA passa pelo chat, nunca é pedida no chat e
+nunca aparece em logs, PRs ou arquivos** — só por variável de
+ambiente no provedor de hospedagem (ou no `.env` local de quem roda
+a sincronização). O nome da variável é FIXO: `API_FOOTBALL_KEY`
+(documentado em `.env.example`, `render.yaml` e na PR).
+
+**Confirmação de cobertura (Carioca + jogos/resultados) — PENDENTE de
+chave ligada.** Sem cobertura confiável do Carioca (liga + jogos com
+resultado) a sincronização não tem o que carregar, por isso a
+confirmação é obrigatória antes da 1ª sincronização real — mas NÃO
+bloqueia a entrega da B2 (código + testes com mocks/fixtures).
+Procedimento exato (2 requisições do teto de 100/dia):
+`npm run bolao:check-coverage` (script `src/bolao/check-coverage.ts`,
+com `API_FOOTBALL_KEY` no ambiente), que verifica: (1) a liga existe
+(`GET /leagues?search=Carioca&season=2027` — id e temporada 2027 nas
+seasons da liga); (2) há jogos em 2027
+(`GET /fixtures?league=<id>&season=2027`); (3) a estreia Vasco x
+Madureira em 13/01/2027 está na lista. Saída JSON com veredito
+`coverage_ok` (true só com todos os checks). Sem a chave o script sai
+com código 2 e `pending: 'API_FOOTBALL_KEY ausente...'`. O resultado
+da confirmação deve ser registrado aqui e na PR quando for feita.
+(Antes da retirada do autor do gol a confirmação também provava
+eventos de gol e escalações, em 5 requisições — removido por decisão
+de Marlon, 2026-12-09 ~21:41 -03.) **O que já se sabe sem a chave
+(pesquisa pública, não prova):** a API-Football lista livescores,
+events, lineups e statistics entre as features e o plano gratuito
+inclui todos os endpoints e competições, com restrição de temporadas
+no plano gratuito — por isso a confirmação ao vivo é indispensável
+(um endpoint existir não garante dado populado para esta
+liga/temporada).
+O id da liga é configurável (`BOLAO_API_FOOTBALL_LEAGUE_ID`, padrão
+74); a sincronização verifica, a cada rodada, que o `league.name`
+devolvido contém "Carioca" e RECUSA escrever se não contiver
+(defesa contra league id errado) — a guarda roda antes de qualquer
+escrita, então uma recusa não cria nem atualiza a edição —, e o check-coverage sinaliza quando
+o id encontrado difere do configurado.
+
+**O plano gratuito cabe para apuração programada diária, NÃO para
+placar ao vivo (sem polling).** Orçamento da rodada diária:
+1 requisição para a lista de jogos (`/fixtures?league&season`), que
+já traz o placar oficial dos encerrados — sem requisição extra por
+jogo. Dia típico de rodada (6 jogos): 1 requisição. Dia sem jogos: 1.
+O cliente (`src/bolao/api-football.ts`) impõe os dois tetos: throttle
+de 6 s entre requisições (10/min) e guarda de teto diário (contador
+em memória por data UTC + headers `x-ratelimit-requests-remaining`
+da API como contagem autoritativa; ao esgotar, lança
+`ApiFootballBudgetExhausted` ANTES de chamar a API). Limitação
+conhecida: o contador é por processo — um restart (ex.: o Render
+Free dorme e acorda) zera a contagem local; o risco é aceitável
+porque a rodada usa 1 requisição e a API responde 403/429 quando
+o teto REAL é atingido (a rodada registra e para com flag).
+
+Migration 013 (`db/migrations/013_bolao_api_football.sql`,
+idempotente — NÃO cria tabela nova, só campos): (a)
+`bolao_editions.api_league_id` / `api_season` (mapeamento
+edição ↔ liga da API); (b) `bolao_matches.api_fixture_id` (UNIQUE por `(edition_id,
+api_fixture_id)` — chave de idempotência da sincronização dentro da
+edição, para a rodada de uma edição nunca tocar nos jogos de outra)
+e `result_synced_at`
+(quando o resultado oficial foi registrado); (c) REMOVIDA na revisão
+(retirada do autor do gol, decisão de Marlon, 2026-12-09 ~21:41 -03):
+a versão original desta migration adicionava
+`bolao_match_players.goals_scored` (gols do jogador NAQUELE jogo, a
+partir dos eventos Goal da API) — removido antes do merge; a B2 não
+alimenta `bolao_match_players`, que fica sem uso por enquanto
+(reservada). Rodada: "Taça Guanabara - N" → N; mata-mata sem número
+("Semi-finals", "Final") → max+1, +2... na ordem do apito.
+
+Sincronização (`src/bolao/sync.ts`, idempotente): busca jogos →
+verifica a liga (guarda "Carioca" ANTES de qualquer escrita — se a
+liga devolvida não for o Carioca, a rodada é recusada sem criar a
+edição e sem escrever nenhum jogo) → resolve a edição (cria como
+'draft' se não existir) → upsert por `api_fixture_id` → resultados dos encerrados sem
+resultado (placar + `result_source='api-football'` +
+`result_synced_at`, direto da lista de jogos — sem requisição extra,
+sem eventos de gol, sem escalações). Re-rodar não re-registra
+resultados nem duplica nada; `force` re-aplica o resultado dos jogos
+já sincronizados. Ao esgotar o teto, a rodada PARA com
+`budget_exhausted=true` e resumo parcial.
+
+Endpoints (`src/server.ts`, com alias `/api/`, autenticados com o
+MESMO `INGEST_TOKEN` do POST /ingest — 503 sem ele configurado, 401
+sem token ou com token errado; nunca expor sincronização sem
+autenticação): `POST /bolao/admin/sync` (202 + rodada em segundo
+plano, como o POST /ingest; corpo opcional `{ edition_id, force }`;
+409 se já houver rodada em curso) e
+`GET /bolao/admin/sync/status` (último resumo + estado derivado do
+banco + uso da API no dia). CLI: `npm run bolao:sync [-- --force]`
+imprime o resumo JSON. Agendamento: 1x/dia de manhã (ex.: 09:00 BRT)
+por agendador externo — o arquivo `.github/workflows/bolao-sync.yml`
+NÃO está no branch: a API retorna 403 para `.github/workflows/*`
+(o GitHub App "Meta Muse AI" não tem permissão Workflows), então o
+workflow precisa ser CRIADO MANUALMENTE pelo Marlon na interface web
+do GitHub (Actions → New workflow, colando o conteúdo completo da
+seção "Publicação manual do workflow" do corpo da PR da B2); sem ele, a
+sincronização não roda sozinha (ver docs/DEPLOY.md).
+
+Testes em `test/bolao-b2.test.ts` (15 testes: cliente — header,
+erros, teto diário, header de rate-limit, sem chave
+(`ApiFootballNotConfigured`); parsing — rodadas; check-coverage com
+fake — ok (2 requisições) e sem liga; migration 013 2x (sem
+`goals_scored`); sync com fake — preenchimento (jogos + resultado,
+sem jogadores), idempotência, force, liga errada recusada, teto
+esgotado; HTTP — 503/401/202/409/status e erro explícito sem chave).
+Fixtures sintéticas em `test/fixtures/api-football-*.json` (nunca
+usar como prova de cobertura real — a prova é o check-coverage ao
+vivo). Os fixtures de eventos e escalações (`api-football-events-*`,
+`api-football-lineups-*`) ficaram sem uso após a retirada do autor
+do gol e serão removidos num follow-up (o fluxo de push desta PR
+não apaga arquivos).
+
+Pendências: B3 (telas + palpites) e B4 (apuração escrevendo scoring
++ history na mesma transação); confirmação de cobertura ao vivo
+(rodar `npm run bolao:check-coverage` com a chave ligada e registrar
+o resultado aqui e na PR); publicação manual do workflow
+`.github/workflows/bolao-sync.yml` pelo Marlon; env
+`API_FOOTBALL_KEY` no Render.
+
+**Atualização B2.1 (2026-12-09): a D2 foi SUPERADA — ver seção B2.1
+abaixo.** O plano gratuito da API-Football NÃO cobre a temporada
+2027 (prova: rodada manual nº 1 do workflow diário, 2026-12-09
+~22:59 -03 — 0 fixtures, erro "Free plans do not have access to
+this season, try from 2022 to 2024"). A confirmação de cobertura via
+check-coverage ficou sem objeto para 2027. O workflow diário já está
+no repositório (PR #31, merge `2cd7dd4b`, 2026-12-09 ~22:57 -03) e
+segue inalterado na B2.1.
+
+## Bolão — etapa B2.1: jogos e resultados via FERJ (migration 014)
+
+**D2 SUPERSEDED — D2.1: a fonte é a FERJ (decisão de Marlon,
+2026-12-09 ~23:22 -03).** A API-Football (plano gratuito) não cobre
+a temporada 2027 do Carioca: a rodada manual nº 1 do workflow
+(2026-12-09 ~22:59 -03) acordou a API, recebeu 202, mas buscou 0
+fixtures — erro "Free plans do not have access to this season, try
+from 2022 to 2024". É restrição de plano, não dado ausente: esperar
+até janeiro NÃO resolve. O plano pago (Pro, US$ 19/mês, 7.500
+req/dia — preço por pesquisa pública em 2026-11-22, confirmar no
+site do fornecedor antes de qualquer compra) não foi assinado e só
+seria com ordem expressa de Marlon. Marlon escolheu investigar
+outra fonte gratuita e apontou a FERJ; a investigação (relatório em
+`hidden_files/ferj-investigacao-2026-12-09.md`, 2026-12-09 ~23:20
+-03) concluiu **parcialmente viável** e Marlon autorizou construir
+a integração (~23:22 -03).
+
+**Fonte — Central de Jogos da FERJ, oficial e gratuita, sem chave
+nem login:** `https://www.fferj.com.br/partidas` (domínio correto
+com dois Fs; `ferj.com.br` não resolve). Página server-rendered
+(HTML, sem API/JSON/RSS). O sorteio de 2027 (27/11/2026) deu 6
+rodadas com janelas de datas (13/01, 17/01, 20/01, 24/01, 31/01,
+06/02; final 07/03) mas SEM horários nem estádios exatos — a tabela
+detalhada só sai no início de janeiro de 2027 (precedente de 2026).
+Não há outra fonte oficial gratuita; a CBF não publica tabelas de
+estaduais. `robots.txt` retorna 404 (sem proibição nem permissão
+expressa); não foram encontrados termos de uso; a Sportradar é
+parceira comercial de dados da FERJ.
+
+**Cliente (`src/bolao/ferj.ts`):** visão do mês
+(`?visao=mes&mes=<M>&ano=<AAAA>&genero=MASCULINO`; ids de
+campeonato/série/categoria opcionais por env, ainda desconhecidos
+para 2027). User-Agent identifica o projeto (`VascoNewsBot`).
+Timeout de 20 s; SEM retries — 403/429 viram `FerjError` claro e a
+rodada falha em vez de insistir. Contador de uso por data UTC em
+memória. **Orçamento: 1 requisição/dia fora da temporada** (mês
+corrente; nos dias 1–3 também o mês anterior, para não perder
+resultados do fim do mês anterior — 2 requisições nesses dias);
+**em temporada (jan–mar), +7 da visão por dia (backfill F7) — até
+8/dia, 9 nos dias 1–3.**
+
+**Parser (`parseFerjMatchesPage`, jsdom + linhas de texto visível):**
+cabeçalhos de dia; hora colada ao status quando há status
+(`"15:00ENCERRADO"`, sem espaço — agendado traz só a hora, sem
+palavra); linha de competição (tem que conter "·"); mandante;
+placar REAL `"Nx a M"` (`"1x a 0"`, `"2x a 2"`) — com sufixo de
+pênaltis opcional (`"2x a 2PÊN. (4) x (5)"`, ignorado: vale o
+placar do tempo normal); agendado traz `"xSem placar"` (ausência
+de placar — a linha é consumida e NUNCA vira visitante; uma linha
+com cara de placar no lugar do visitante rejeita o bloco);
+visitante; estádio opcional (linha com cara de nome, em
+MAIÚSCULAS ou título — `"Rei Pelé Rio de Janeiro"` também vale —
+nunca link SÚMULA/OFÍCIO/BORDERÔ/VÍDEO). Os formatos antigos
+(placar `"1 0"` numa linha ou `"1"` / `"0"` em duas) nunca ocorrem
+na página real e seguem só como fallback. **Um número sozinho
+("10") NÃO é placar** — o bloco é pulado em vez de adivinhado (e
+nunca vira visitante).
+**Guarda da competição (`isCariocaSerieA`):** exige ESTADUAL +
+PROFISSIONAL, recusa B1/B2/base/feminino e exige "SÉRIE A" com
+fronteira de palavra (a `"SÉRIE A2"` NÃO casa — o `includes`
+antigo aceitava; corrigido na revisão da auditoria da PR #32, F3)
+(ou rótulo terminado em " A"); env `BOLAO_FERJ_COMPETITION`
+sobrescreve com um trecho exato. **O rótulo EXATO da Série A 2027
+ainda não foi visto** — a FERJ só cadastra o campeonato em janeiro;
+quando aparecer, confirmar e, se a heurística falhar, ajustar a
+guarda ou o env (sem inventar rótulo antes de ver). Blocos
+malformados são contados em `skipped_blocks`; outras competições,
+em `ignored_other_competitions`.
+
+**Chave estável (`ferj_key`):** a FERJ não expõe id público de
+partida — a chave é `AAAA-MM-DD|mandante-canonico|visitante-canonico`,
+onde o nome canônico é o nome normalizado (minúsculas, sem acento
+nem pontuação) sem tokens de 1 letra e sem sufixos de clube
+(`saf/fc/cr/ec/sc/se/aa/ac/futebol/clube/esporte/sociedade/esportiva/sport/sports/club`
+— inclui as formas em inglês porque a página escreve "Boavista
+Sport Club" e a semente "Boavista": sem isso, o mesmo jogo
+duplicava). Ex.: `2027-01-13|vasco da gama|madureira`.
+
+**Migration 014 (`db/migrations/014_bolao_ferj.sql`, idempotente):**
+`kickoff_at` passa a aceitar NULL (jogo sem hora fica sem hora —
+**NUNCA inventar horário**); novas colunas `kickoff_date DATE`
+(data da rodada, mesmo sem hora), `ferj_key TEXT` + índice UNIQUE
+`(edition_id, ferj_key)` e `venue TEXT`. As migrations 011–013 não
+mudam. O cliente da API-Football (`src/bolao/api-football.ts`) e o
+`check-coverage` ficam no código como diagnóstico (não apagados);
+`API_FOOTBALL_KEY` continua no Render sem uso — o sync não a lê
+mais.
+
+**Semente — os 6 jogos do Vasco (só para a edição Campeonato
+Carioca / 2027, nunca para edição de teste ou outro campeonato):**
+Vasco x Madureira 13/01 (São Januário), Boavista x Vasco 17/01,
+Vasco x Botafogo 20/01 (São Januário), Fluminense x Vasco 24/01
+(Maracanã), Americano x Vasco 31/01, Vasco x Portuguesa 06/02 —
+todos com `kickoff_at` NULL e `kickoff_date` da rodada. Estádios só
+onde o sorteio declarou (São Januário rodadas 1 e 3, Maracanã rodada
+4); os demais ficam NULL até a tabela detalhada.
+**Consequência assumida: o travamento de palpites no apito fica
+impreciso até janeiro** (sem hora, não há apito para travar) — a B3
+precisa tratar jogo sem hora (ver pendências).
+
+**Sincronização (`src/bolao/sync-ferj.ts`, idempotente):** resolve a
+edição (nunca toca em `api_league_id`/`api_season`) → semente (só
+Carioca 2027; não duplica nem regride data/hora que a FERJ já
+corrigiu; re-toque sem mudança NÃO conta como upsert — F5) → busca mês corrente (+ anterior nos dias 1–3) → upsert
+por `ferj_key` + reconciliação de data (mesmos times canônicos num
+raio de ±2 dias corrigem a linha em vez de duplicar — a data da
+rodada pode andar 1 dia na tabela detalhada) → hora preenchida
+quando a FERJ publica (ISO em `-03:00`, sem horário de verão desde
+2019; `COALESCE` nunca apaga hora já conhecida) → resultados dos
+encerrados (`result_source='ferj'`; cancelado só sai de
+'scheduled' — jogo encerrado com resultado não volta para
+cancelado). Rodadas: janelas da Taça Guanabara (R1 13–14/01, R2
+17–18/01, R3 20–21/01, R4 23–24/01, R5 30–31/01, R6 06–07/02);
+jogo de grupo remarcado para até 3 dias depois da última janela
+mantém a rodada 6 (F4 — antes virava mata-mata 7+); mata-mata sem janela vira 7, 8, 9… na ordem das datas; data longe
+de tudo vira rodada desconhecida e o jogo é pulado com log (nunca
+escrito sem rodada). **Layout mudou?** Se havia blocos com cara de
+jogo e NENHUM foi extraído, a rodada falha com erro claro em vez de
+fingir que o mês está vazio; em temporada (jan–mar), NENHUM bloco
+detectado em nenhuma página (0 válidos, 0 ignorados, 0 pulados)
+também falha — mês vazio de verdade (0 blocos) completa ok só fora
+da temporada. **Limite do formato: a visão do mês só renderiza a
+página 1 (~7 dias mais recentes — "Página 1 de 10" no snapshot de
+nov/2026; o total informado, 197 partidas, NÃO está no HTML).** O
+sync diário só precisa dos dias recentes, mas um intervalo sem
+rodar maior que ~7 dias perde resultados — **F7 (limpeza pós-B2.1):
+em temporada, a rodada busca também a visão por dia dos 7 dias
+anteriores a hoje (a visão do mês já cobre hoje e os dias recentes;
+mesma estrutura da do mês, mesmo parser; sem `tab`, URL
+verificada ao vivo em 2026-12-10 na página do dia 10/12/2026),
+deduplica mês+dia pela chave e cobre um gap de até ~7 dias; falha
+num dia isolado não derruba a rodada (log `bolao_ferj_day_failed`
+e segue com o que veio).**
+
+**Endpoints (`src/server.ts`) — contrato INALTERADO para o workflow:**
+`POST /bolao/admin/sync` (202/409, mesmo `INGEST_TOKEN`) e
+`GET /bolao/admin/sync/status` (mesmo formato) agora rodam a FERJ.
+O status ganha `ferj_usage_today` (`{ date, requests }`); o campo
+`api_usage_today` continua existindo e lê 0. O resumo
+(`BolaoSyncSummary`) ganha `source: 'api-football' | 'ferj'`
+(`'ferj'` aqui), `league_id: null`, `requests_remaining: null` e os
+opcionais `skipped_blocks` / `ignored_other_competitions`. CLI:
+`npm run bolao:sync [-- --force]` (não precisa de chave) imprime o
+resumo JSON. O workflow diário (`.github/workflows/bolao-sync.yml`,
+cron 12:00 UTC = 09:00 BRT, secret `INGEST_TOKEN`, já no repo pela
+PR #31) segue funcionando **sem alteração**.
+
+**Testes em `test/bolao-ferj.test.ts` (26 testes: parser — mês
+2027-01, dias reais 05/12 e 10/12/2026, placar em duas linhas,
+"10" ambíguo, nomes/chave, guarda da competição, rodadas,
+kickoffIso, regressão nos snapshots reais (s)/(t), "xSem placar"
+e pênaltis (u); cliente — URL + User-Agent, 403, falha de rede,
+mês inválido, visão por dia (x); migration 014 2x + UNIQUE; sync com fake — semente,
+idempotência, página de janeiro, reconciliação de data, semente
+só no Carioca 2027, página vazia, layout mudado, 0 blocos em
+temporada (v), backfill por dia (w); HTTP — 503/401/202/409/status com resumo FERJ).**
+O teste (o) de `test/bolao-b2.test.ts` foi retrabalhado para a FERJ
+(fake FERJ de 3 jogos/1 resultado; sem chave, página vazia
+completa ok com 0 jogos — fora da temporada). Fixtures sintéticas
+em `test/fixtures/ferj-partidas-*.html`, com as linhas LITERAIS da
+Central de Jogos (hora colada ao status, placar "Nx a M",
+"xSem placar") — nunca usar como prova de cobertura real; a prova
+ao vivo é a rodada diária do workflow após o deploy. **Regressão
+contra a página REAL:** os snapshots da Central de Jogos baixados
+em 2026-12-10 ~03:11 -03 estão copiados byte a byte em
+`test/fixtures/ferj-real-*.html` e os testes (s)/(t) rodam o parser
+sobre eles (mês 11/2026: 21 blocos renderizados detectados, 0
+pulados — o parser antigo devolvia 0/0/0; os 197 informados pela
+página são o total do mês, não o que o HTML renderiza). Bugs
+encontrados pelos testes e corrigidos antes da PR: (1) "Boavista
+Sport Club" ≠ "Boavista" na chave canônica duplicava o jogo — stop
+tokens ` sport/sports/club` adicionados; (2) número isolado "10"
+era lido como visitante — bloco agora é pulado; (3) `kickoff_date`
+volta do pg como `Date` e todo jogo parecia "data corrigida" no
+log — comparação normalizada para AAAA-MM-DD. **Correções da
+auditoria da PR #32, rodada 1 (2026-12-10 ~03:30 -03):** (B1) o
+`TIME_RE` exigia espaço antes do status, mas a página real traz
+"15:00ENCERRADO" — espaço agora opcional; (B2) o placar real é
+"Nx a M" com sufixo de pênaltis opcional e o agendado traz
+"xSem placar" — ambos tratados, e linha com cara de placar nunca
+vira visitante; (B3) as fixtures foram refeitas com as linhas
+literais e os testes (s)/(t) rodam sobre os snapshots reais;
+(F1) 0 blocos detectados em temporada (jan–mar) agora falha alto
+em vez de completar ok; (F3) "SÉRIE A2" não casa mais na guarda;
+(F2) estádio em título também é lido ("Rei Pelé Rio de Janeiro").
+
+**Fragilidades conhecidas:** scraping de HTML — qualquer mudança de
+layout quebra o parser (a guarda de layout falha alto, mas alguém
+precisa olhar e corrigir); a visão do mês só renderiza a página 1
+(~7 dias mais recentes) — o backfill por dia (F7) cobre um gap de
+até ~7 dias em temporada; além disso, resultados ainda podem ser
+perdidos; rótulo exato da Série A 2027 e ids de filtro
+ainda não vistos (janeiro); horários/estádios exatos só com a
+tabela detalhada (início de janeiro de 2027); `robots.txt` 404 —
+nada proíbe expressamente, mas também nada autoriza; a FERJ pode
+bloquear o acesso (403/429 → erro claro, sem retry).
+
+**Limpeza pós-B2.1 (2026-12-10, PR a abrir):** follow-ups da
+auditoria da PR #32, rodada 2 — **F4** (jogo de grupo remarcado
+para até 3 dias depois da última janela mantém a rodada 6, e a
+numeração do mata-mata não desloca), **F5** (re-toque da semente
+sem mudança não conta como upsert), **F7** (backfill da visão por
+dia dos últimos 7 dias em temporada; falha num dia isolado não
+derruba a rodada) — os três implementados com testes (h)/(m)/(n)/
+(w)/(x); **F6 (NÃO implementável agora): os ids de filtro de
+janeiro (`BOLAO_FERJ_CAMPEONATO_ID`, `BOLAO_FERJ_SERIE_ID`,
+`BOLAO_FERJ_CATEGORIA_ID`) ainda NÃO são descobríveis — a tabela
+2027 da FERJ não foi publicada (o menu já lista "Carioca 2027",
+mas sem ids na página até agora). NÃO inventar ids: quando a FERJ
+cadastrar o campeonato (janeiro), descobrir os ids na própria
+página (URL/parâmetros da Central de Jogos) e definir as envs no
+Render; até lá, o cliente busca sem filtro de campeonato e o
+rótulo da competição decide (ver `isCariocaSerieA`).** Fixtures
+mortas da API-Football (`test/fixtures/api-football-events-*` e
+`api-football-lineups-*`, sem referência em código) removidas; as
+fixtures `api-football-fixtures-*` e `api-football-leagues-carioca`
+ficam (o `check-coverage` ainda as usa como diagnóstico).
+
+Pendências: B3 (telas + palpites — tratar jogo sem hora no
+travamento) e B4 (apuração); confirmar o rótulo exato da Série A
+2027 e os ids de filtro quando a FERJ cadastrar o campeonato
+(janeiro) e registrar aqui; acompanhar a 1ª rodada real do workflow
+após o deploy (`GET /bolao/admin/sync/status` — `last_run.source`
+deve ser `'ferj'` e `ok` true); horários da tabela detalhada
+(início de janeiro de 2027) chegam pelo próprio sync (preenchimento
+de hora), sem código novo.
+
+## Bolão — etapa B3 (back): palpites (sem migration nova)
+
+**Escopo (autorização de Marlon, 2026-12-10 ~01:36 -03):** só o
+backend de palpites — `POST /bolao/predictions` e
+`GET /bolao/predictions` (ambos também sob `/api/`), em
+`src/server.ts`. Telas de palpite são front (outro chat) e usam
+estes endpoints. NADA de B4 (apuração) nesta etapa.
+
+**Sem migration nova:** o schema da B0 já cobre tudo —
+`bolao_predictions` com `UNIQUE (user_id, match_id)`, `home_score` /
+`away_score` com CHECK `>= 0`, `locked_at` e `updated_at`; e o
+`kickoff_at` já é anulável desde a migration 014 (B2.1). Não foi
+criada migration 015.
+
+**Palpite = só o placar** (`home_score` x `away_score`, inteiros
+JSON `>= 0` nos dois lados; `0x0` vale; string, decimal, negativo
+ou ausente → 400). **Sem autor do gol** (decisão de Marlon,
+2026-12-09 ~21:41 -03): o corpo NÃO aceita `scorer_player_id` —
+valor não-nulo → 400 (`null` explícito é aceito como ausência) — e
+nada de artilheiro é lido nem gravado. `locked_at` continua NULL:
+a trava é verificada na hora da escrita, não por flag; a B4 o
+preencherá ao apurar.
+
+**Upsert (1 palpite por usuário por jogo):** `INSERT ... ON
+CONFLICT (user_id, match_id) DO UPDATE` — criar e alterar são o
+mesmo endpoint, sempre 200, com `created: true/false` na resposta
+(`(xmax = 0)` distingue inserido de atualizado). Alterar antes do
+apito é permitido e esperado (o usuário pode corrigir o palpite);
+depois do apito, nem criar nem alterar.
+
+**Trava no apito inicial (D3) — 409:** jogo `finished` ou
+`cancelled`, jogo com resultado registrado (placar não-nulo, mesmo
+com status `scheduled` — cinto + suspensório) ou `kickoff_at` no
+passado. A verificação é feita DENTRO do handler, antes de
+qualquer escrita, com o `now` da requisição.
+
+**DECISÃO — kickoff_at NULL (resolve a pendência da B2.1):** os 6
+jogos da semente têm `kickoff_at` NULL (a FERJ só publica a hora
+na tabela detalhada de janeiro de 2027). Enquanto a hora for NULL,
+a trava por horário NÃO pode ser aplicada e o palpite fica ABERTO
+— não se inventa hora nem se trava pela data da rodada
+(`kickoff_date`). Quando o sync FERJ preencher `kickoff_at`, a
+trava passa a valer automaticamente, sem código novo. Risco
+assumido e registrado: até janeiro, um palpite pode entrar depois
+do apito real de um jogo cuja hora ainda não foi publicada; a
+mitigação é o próprio sync diário preencher a hora assim que a
+FERJ publicar (e, na B4, só apurar palpites com `updated_at`
+anterior ao `kickoff_at` quando ele existir — a decidir na B4).
+
+**Pré-requisito — perfil completo (D1/D6):** sem linha em `users`,
+o POST responde 409 pedindo o cadastro (nome, telefone e 18+) —
+nunca se cria usuário implícito pelo palpite. Se o perfil for
+apagado entre a checagem e o INSERT, o FK `user_id` (PG 23503)
+vira o mesmo 409 (mesmo padrão da corrida 23505 da B1).
+
+**Códigos:** 401 sem token/inválido, 503 sem `SUPABASE_URL` /
+`SUPABASE_ANON_KEY` (via `requireBolaoAuth`, mesmo padrão da B1);
+400 placar inválido, `match_id` malformado, scorer no corpo ou
+filtro malformado; 404 jogo inexistente (UUID válido sem linha);
+409 jogo travado ou perfil incompleto. O `match_id` de um jogo de
+outra edição funciona normalmente (o jogo carrega a edição); o
+`edition_id` do GET filtra pela edição do jogo, não do palpite.
+Isolamento no caminho Fastify: TODA query filtra `user_id = sub`
+(o pool conecta como `postgres` e bypassa o RLS — mesmo padrão da
+B1); o GET nunca devolve palpite de terceiros.
+
+**Resposta:** `{ prediction, created }` no POST;
+`{ predictions: [...] }` no GET (limite padrão 100, máx. 100),
+cada palpite com o jogo embutido (`match: { id, edition_id,
+round, home_team, away_team, kickoff_at, kickoff_date, venue,
+status, home_score, away_score }`) — `kickoff_date` só a data
+(AAAA-MM-DD); `kickoff_at` ISO. NUNCA e-mail/telefone na resposta.
+
+**Testes em `test/bolao-b3.test.ts` (14 testes (a)–(n): criação,
+upsert, trava pós-kickoff, finalizado/cancelado/com resultado,
+kickoff NULL aberto, placar inválido, jogo inexistente, sem token,
+sem perfil, scorer → 400, GET só os meus + filtros, dois usuários
+no mesmo jogo, 503, alias `/api/`).** Padrão de `bolao-b1.test.ts`
+(verificador stubado via `setAuthVerifier`, migrations 001–014
+aplicadas, `DATABASE_URL` exportado).
+
+## Bolão — etapa B3 (back, parte 2): jogos + edições + alias de palpites (sem migration nova)
+
+**Escopo (autorização de Marlon, 2026-12-10 ~01:36 -03; prompt da
+auditoria, 2026-12-10 ~02:05 -03):** só o backend que faltava para
+o front montar as telas de palpite — `GET /bolao/matches` e
+`GET /bolao/editions` (ambos também sob `/api/`), em
+`src/server.ts`, mais o alias `GET /bolao/me/predictions`. A PR #34
+(palpites) já estava mergeada quando esta parte 2 foi construída
+(main `ae71167`). As telas são front (outro chat) e usam estes
+endpoints. NADA de B4 (apuração) nesta etapa.
+
+**Sem migration nova:** o schema da B0 já cobre tudo —
+`bolao_editions` (name/season/status/created_at) e `bolao_matches`
+(placar, kickoff_at anulável desde a 014, kickoff_date, venue,
+status). A edição vigente é DERIVADA do status, não é coluna.
+
+**Edição vigente (is_current) — DECISÃO:** a `'open'` mais
+recente, se houver; senão a `'draft'` mais recente; senão a mais
+recente (mesmo `'closed'`). Determinístico (`created_at DESC, id
+ASC`). Hoje só existe o Carioca 2027 (`'draft'`, criado pelo sync)
+— ele é a vigente até que uma edição `'open'` apareça ou uma mais
+recente seja criada. Nada nestes endpoints muda status: abrir ou
+fechar edição é decisão de operação (B5/lançamento), não de
+endpoint. `GET /bolao/editions` lista todas as edições
+(`created_at DESC`) com `is_current`; `GET /bolao/matches` sem
+`edition_id` usa a vigente, e com `edition_id` usa a pedida
+(404 se inexistente; 400 se malformado; 404 se não há nenhuma
+edição cadastrada).
+
+**GET /bolao/matches — resposta:** `{ edition, matches: [...] }`,
+cada jogo com `{ id, edition_id, round, home_team, away_team,
+kickoff_at, kickoff_date, venue, status, home_score, away_score,
+prediction }`. A ordem é `kickoff_at ASC NULLS LAST,
+kickoff_date ASC NULLS LAST, round ASC, id ASC` (jogo sem hora vai
+por último). O `prediction` é o palpite DO PRÓPRIO usuário
+(`{ id, home_score, away_score, locked_at, created_at, updated_at
+}`) ou `null` — o `LEFT JOIN` filtra `user_id = sub`, o mesmo
+isolamento do `GET /bolao/predictions` (B3); o palpite de terceiros
+NUNCA aparece. Limite padrão 100, máx. 100.
+
+**Alias canônico — DECISÃO:** o front espera
+`GET /bolao/me/predictions` (mesma família de `/bolao/me` e
+`/bolao/me/history`, que ele já usa). O alias foi adicionado como
+rota do MESMO handler de `GET /bolao/predictions` — as duas rotas
+devolvem o mesmo corpo — e `/bolao/me/predictions` passa a ser o
+nome CANÔNICO, comunicado ao front no corpo da PR.
+`/bolao/predictions` continua funcionando e NÃO será removido
+(compatibilidade). Ambas também existem sob `/api/`.
+
+**Sem inventar hora:** `kickoff_at` NULL continua NULL na
+resposta; `kickoff_date` é só a data da rodada (AAAA-MM-DD). Este
+endpoint só LISTA — nada é travado pela data.
+
+**Códigos:** 401 sem token/inválido, 503 sem `SUPABASE_URL` /
+`SUPABASE_ANON_KEY` (via `requireBolaoAuth`, mesmo padrão da
+B1/B3); 400 `edition_id` malformado; 404 edição inexistente ou
+nenhuma edição cadastrada. NUNCA e-mail/telefone na resposta.
+
+**Testes em `test/bolao-b3-parte2.test.ts` (9 testes (a)–(i):
+edições com vigente marcada, matches na vigente, matches por
+edição, só o meu palpite, placar + kickoff NULL, 401, 400/404,
+alias canônico + aliases `/api/`, fallback da vigente para a
+draft mais recente — o (i) é o ÚLTIMO do arquivo porque apaga a
+edição 'open').** Determinismo sob execução paralela: nenhum
+outro arquivo de teste cria edição `'open'` (verificado por grep —
+todos usam `'draft'`), e as edições daqui têm `created_at`
+explícito em 2098 (mais recente que as edições "agora" dos outros
+arquivos).
+
+## Bolão — etapa B4: apuração automática (sem migration nova)
+
+Apuração dos palpites a partir do resultado registrado, em
+`src/bolao/score.ts` (função) + `src/bolao/score-cli.ts` (CLI
+`bolao:score`, por jogo `--match <uuid>` e por edição
+`--edition <uuid>`). Sem migration nova: o schema da B0 já cobre
+`bolao_scoring` (prediction_id UNIQUE, CHECK de total),
+`bolao_points_history` (UNIQUE (prediction_id, adjustment_seq)
+desde a migration 015 — antes, prediction_id UNIQUE —,
+append-only) e `locked_at` em `bolao_predictions`.
+
+**Regras de pontuação (D3, sem artilheiro):** placar exato 10
+(`points_score`); vencedor certo com placar errado 3
+(`points_winner`) — o empate certo conta como vencedor certo;
+resto 0. `points_scorer` é SEMPRE 0 (não há bônus de artilheiro,
+retirado por decisão de Marlon, 2026-12-09 ~21:41 -03) e
+`points_total` é a soma (CHECK do schema). Nada de autor do gol
+em código, docs ou testes.
+
+**O que a apuração escreve (uma transação por jogo):** uma linha
+em `bolao_scoring` e uma em `bolao_points_history` por palpite
+apurado, com `scored_at`, e `locked_at` do palpite. O `locked_at`
+é o kickoff quando conhecido; sem hora conhecida, o instante da
+apuração — nunca se inventa hora. A B3 deixou `locked_at` NULL e
+documentou que a B4 o preencheria ao apurar; é o que acontece
+aqui, para todos os palpites do jogo (apurados, já apurados e
+tardios).
+
+**Idempotência:** re-apurar o mesmo jogo NÃO duplica pontos nem
+histórico — o palpite já apurado é detectado pela linha existente
+em `bolao_scoring` (`ON CONFLICT DO NOTHING`) e contado como
+`already_scored`. O resultado é tratado como final depois de
+apurado: uma correção de resultado NÃO re-apura sozinha — a
+correção é feita com `--force` (ver a seção de follow-up da B4
+logo abaixo).
+
+**Filtro de pontualidade:** só é apurado o palpite com
+`updated_at` ANTERIOR ao `kickoff_at`. Um palpite editado depois
+do apito fica fora da apuração (`skipped_late`, sem linha de
+apuração nem de histórico) — a B3 já bloqueia edição pós-apito
+quando o kickoff é conhecido, então o tardio só existe se o
+kickoff_at foi preenchido depois da edição (ou por escrita
+direta no banco).
+
+**DECISÃO (kickoff_at NULL):** quando o kickoff_at ainda é NULL
+no momento da apuração, o filtro por horário NÃO se aplica — o
+palpite é apurado normalmente e o resumo marca `kickoff_null:
+true`. Não se inventa hora. O risco residual é um palpite criado
+depois do apito real mas antes do sync marcar o jogo como
+`finished` (a B3 só bloqueia criação em jogo finished) — janela
+de horas, mitigada pelo sync diário, que preenche o kickoff_at
+em janeiro, antes do campeonato. Na prática o kickoff_at já
+estará preenchido quando o jogo for apurado: a FERJ publica a
+tabela detalhada em janeiro/2027 e o sync a preenche (B2.1).
+
+**Gatilho — DECISÃO:** esta etapa NÃO liga a apuração automática
+dentro do sync. A apuração é função + CLI. O gatilho — CLI manual,
+endpoint admin ou automático após o sync — é decisão de
+operação/B5. O ranking (`GET /bolao/ranking`) lê `bolao_scoring`
+e pode ficar até 60 s desatualizado por causa do cache (mesmo TTL
+das demais listas públicas).
+
+**Só apura jogo finalizado COM placar:** jogo agendado,
+cancelado ou finalizado sem placar devolve `ok: false` sem
+escrever nada. A apuração por edição só olha jogos `finished`
+(agendados/cancelados nem entram em `matches_total`).
+
+**Testes em `test/bolao-b4.test.ts` (11 testes (0)–(j), dados
+sintéticos — nenhum jogo do Carioca foi disputado ainda; estreia
+13/01/2027; a validação real só vem após o 1º jogo): exato 10,
+vencedor 3, erro 0, empate exato/vencedor/errado, re-apuração sem
+duplicar, tardio fora + pontual apurado, kickoff NULL apurado,
+jogo sem resultado, edição idempotente, CLI `--match` (ok e
+inexistente).** O seed do teste usa retry de deadlock (40P01)
+nos inserts — sob execução paralela da suite completa outro
+arquivo pode travar as mesmas páginas de índice; o mesmo flake
+de paralelismo já documentado nas auditorias das PRs #32–#35
+(produção não precisa disso: o CLI apura um jogo por vez,
+sequencialmente).
+
+## Bolão — B4 follow-up: correção de resultado (--force)
+
+**Motivo (achado nº 1 da revisão de terceira via da PR #36):**
+corrigir um resultado é ação ROTINEIRA de operador — o sync com
+`--force` sobrescreve o placar de um jogo finalizado —, mas a
+apuração não tinha como corrigir os pontos: re-apurar devolvia
+`already_scored` e os pontos antigos ficavam. Prova do auditor:
+jogo apurado 2x1 (16 pts), placar corrigido para 0x3, re-apuração
+sem força mantinha os 16 pts, quando o correto seria 3. Sem um
+caminho de correção, bastava um operador rodar o sync com
+`--force` após correção da FERJ para o ranking ficar errado, sem
+erro visível.
+
+**O caminho de correção (`--force`):** `scoreBolaoMatch` e
+`scoreBolaoEdition` aceitam `options.force` e o CLI `bolao:score`
+aceita a flag `--force` (com `--match` ou `--edition`). Com
+`--force`, a apuração RECALCULA os pontos a partir do resultado
+ATUAL do jogo: atualiza a linha de `bolao_scoring` e registra o
+ajuste em `bolao_points_history` como lançamento NOVO. Sem
+`--force`, o comportamento não muda (palpite já apurado conta
+como `already_scored`).
+
+**Semântica exata do --force:**
+- Só recalcula a partir do resultado ATUAL registrado no jogo;
+  o jogo continua precisando estar `finished` COM placar.
+- Palpite cuja pontuação não mudou conta como `already_scored`
+  (nada a corrigir, nenhum lançamento novo no histórico).
+- Palpite corrigido conta como `predictions_corrected`; o resumo
+  traz `forced: true` e `points_adjusted` (soma dos deltas, pode
+  ser negativa) — `points_awarded` continua sendo só os pontos de
+  palpites apurados do zero nesta rodada.
+- O filtro de pontualidade continua valendo na re-apuração:
+  palpite com `updated_at` posterior ao `kickoff_at` fica fora
+  (`skipped_late`) e não tem os pontos corrigidos. Com
+  `kickoff_at` NULL, o filtro não se aplica (mesma decisão da B4).
+- A linha de `bolao_scoring` é lida com `FOR UPDATE` no caminho
+  com força, para serializar duas correções simultâneas do mesmo
+  palpite (a segunda relê os pontos já corrigidos e cai em
+  `already_scored`).
+
+**Histórico append-only (migration 015):** o ajuste é um
+lançamento NOVO em `bolao_points_history`, com os pontos NOVOS
+(totais, nunca negativos — os CHECKs de pontos continuam
+valendo); o lançamento original nunca é reescrito. A migration
+`015_bolao_history_ajustes.sql` foi NECESSÁRIA para isso: a B1
+criou `bolao_points_history` com `prediction_id UNIQUE` (um
+lançamento por palpite), o que impedia qualquer lançamento de
+ajuste. A 015 adiciona `adjustment_seq INT NOT NULL DEFAULT 0` e
+troca a UNIQUE para `(prediction_id, adjustment_seq)` — o
+lançamento original tem seq 0; cada correção soma um lançamento
+com seq crescente. Nenhum dado existente muda (os lançamentos
+atuais ganham seq 0). O lançamento mais recente por palpite é o
+vigente. O ranking lê `bolao_scoring` (uma linha por palpite,
+atualizada na correção), então não há dupla contagem. O endpoint
+`GET /bolao/me/history` lista os lançamentos por `scored_at`
+decrescente — o ajuste aparece antes do original. A migration é
+idempotente (ADD COLUMN IF NOT EXISTS, DROP CONSTRAINT sob IF
+EXISTS, CREATE UNIQUE INDEX IF NOT EXISTS).
+**Desvio de escopo registrado:** a tarefa pedia mexer só em
+`src/`, `test/` e `docs/`, mas sem a migration 015 o `--force`
+teria que reescrever o histórico (quebrando o append-only) ou
+deixá-lo desatualizado (scoring corrigido, histórico com os
+pontos antigos). A 015 é a menor mudança de schema que preserva
+o append-only.
+
+**Limpeza de docs nesta PR:** (a) o cabeçalho da migration 011
+ainda descrevia "exato 10, vencedor 3, goleador 5 (máx. 15)" e
+desempate com artilheiros — corrigido para as regras atuais (sem
+artilheiro, máx. 10 por jogo, desempate exatos → vencedores →
+sorteio público), e o COMMENT de `bolao_scoring` ("goleador certo
+(5)") corrigido para "sempre 0". Só comentários: NENHUMA
+instrução SQL da 011 mudou. (b) O cabeçalho do CLI dizia saída 0
+"quando a apuração roda", mas `--match` em jogo sem resultado
+sai exit 1 — a doc foi alinhada com o comportamento real
+(exit 0 quando apura; exit 1 em erro de argumento,
+jogo/edição inexistente, jogo sem resultado ou falha de banco).
+
+**Testes em `test/bolao-b4-followup.test.ts` (6 testes (a)–(f),
+dados sintéticos):** o caso do auditor 16 → 3 com e sem --force
+(original intacto + 4 lançamentos de ajuste); --force sem
+mudanças (already_scored, sem lançamento novo); pontualidade na
+re-apuração (tardio fora, pontual corrigido); kickoff NULL +
+--force; CLI `--match --force`, `--match` sem --force e
+`--edition --force`; jogo sem resultado + --force (ok: false).
+
+**Pendentes para a B5 (achados nº 2, 3 e 4 da revisão de
+terceira via da PR #36 — NÃO incluídos nesta PR):** (2) pontos
+órfãos no ranking se um jogo deixar de ser `finished` (o ranking
+não filtra status — só alcançável por manipulação direta no
+banco, pois o sync nunca reverte `finished`); (3) usuário com
+palpites só tardios é invisível no ranking (nem com 0) e o
+histórico volta vazio; (4) corrida B3↔B4 (palpite editado no meio
+da apuração pode pontuar com o placar antigo — janela de
+milissegundos, sem FOR UPDATE na leitura da B3 nem revalidação
+antes do COMMIT).
+
+## Bolão — B5: operação (gatilho, abertura/fechamento, achados nº 2, 3, 4 e 7)
+
+**Motivo:** a apuração existe (B4) e a correção existe
+(follow-up #37), mas nada disso era automático nem operado: a
+apuração só rodava por CLI manual, a edição nascia `draft` e
+nunca mudava de status, e quatro achados da revisão de terceira
+via da PR #36 estavam pendentes. A B5 liga a operação: o sync
+apura sozinho, a edição tem ciclo de vida operado por endpoints
+de admin, e os achados são fechados. Sem migration nova. Nada
+em `app/`, nada em `.github/workflows/`.
+
+### 1. Gatilho da apuração no fim do sync (decisão central)
+
+Quando o sync da FERJ registra resultado de jogo finalizado,
+esse jogo é apurado automaticamente no fim do mesmo sync
+(`src/bolao/sync-ferj.ts`, fase 6), via `scoreBolaoMatch`. Só
+apura jogo finalizado COM placar; jogo sem resultado não apura
+(nada inventado). Re-apuração é idempotente: jogo já apurado
+volta como `already_scored`, sem duplicar pontos nem histórico.
+
+Se o sync rodar com `--force` e re-registrar o placar de um
+jogo já apurado, a re-apuração roda automaticamente COM
+`--force`: os pontos são corrigidos e o ajuste fica no
+histórico (mesma semântica do follow-up #37). Jogo finalizado
+que já estava registrado antes desta rodada (sem re-registro)
+também entra como candidato com `forceScore: false` — assim,
+uma edição aberta depois do resultado é apurada no sync
+seguinte sem ação manual.
+
+**Falha de apuração não derruba o sync:** se a apuração de um
+jogo falhar, o erro é logado (`bolao_sync_score_failed`) e o
+jogo conta em `matches_failed`; o sync continua ok. O resumo
+do sync ganha o bloco opcional `scoring`
+(`BolaoSyncScoringSummary` em `src/bolao/sync.ts`):
+`matches_total`, `matches_scored`,
+`matches_already_scored`, `matches_corrected`,
+`matches_skipped`, `matches_failed`, `points_awarded`,
+`points_adjusted` e `skipped_reason` (só preenchido quando
+houve ao menos um jogo pulado).
+
+**Limitação documentada:** só são apurados os jogos
+finalizados presentes no lote buscado (visão do mês + backfill
+de 7 dias). Um jogo finalizado fora desse lote não é apurado
+nesta rodada — o CLI `bolao:score --edition` cobre esse caso
+(apuração manual por edição).
+
+**Edição `draft` não apura no gatilho:** jogos de edição em
+preparação são pulados (`matches_skipped`, motivo cita
+`draft`); no sync seguinte à abertura, são apurados sem ação
+manual.
+
+### 2. Abertura e fechamento de edições
+
+Novo `src/bolao/editions.ts` (`openBolaoEdition` /
+`closeBolaoEdition`) e endpoints de admin em `src/server.ts`
+(mesma autenticação `INGEST_TOKEN` do sync):
+`POST /bolao/admin/editions/:id/open` e
+`POST /bolao/admin/editions/:id/close` (também sob `/api/`).
+
+Cadeia estrita: `draft → open` e `open → closed`, só. Recusas
+(409): fechar `draft` ("abra antes de fechar"), abrir
+`closed` (não há reabertura), abrir/fechar edição já nesse
+status, e abrir enquanto outra edição está `open` (só uma
+edição `open` por vez — `is_current` ficaria ambíguo).
+Códigos: 400 id malformado, 404 inexistente, 409 transição
+inválida. As transições são serializadas com
+`LOCK TABLE bolao_editions IN SHARE ROW EXCLUSIVE MODE`
+dentro da transação (ação de operador, rara, milissegundos;
+sem advisory lock de sessão — inseguro no pooler em modo
+transação, conforme o comentário do lock de ingestão em
+`src/server.ts`).
+
+**Edição fechada não aceita palpite novo:** `POST
+/bolao/predictions` em edição `closed` devolve 409 ("edicao
+encerrada"). **Edição `draft` ACEITA palpite** (decisão B5):
+o Carioca 2027 nasce `draft` no sync e os palpites são
+coletados antes da abertura; a abertura é o marcador
+operacional de que a edição vale pontos. O fechamento não
+apaga nada: palpites, apuração e histórico permanecem; o
+ranking continua consultável; a apuração manual por CLI segue
+funcionando em edição fechada.
+
+**Apuração só em edição `open`/`closed` — o portão fica nos
+pontos de entrada, NÃO dentro de `scoreBolaoMatch` (decisão
+deliberada):** o gatilho do sync pula edições `draft` e o CLI
+recusa edição `draft` (exit 1, `{ok: false, reason: 'edicao em
+preparacao (draft)...'}`). Motivo: impor o portão dentro de
+`scoreBolaoMatch` obrigaria os seeds dos testes da B4 e do
+follow-up a usar edições `open`, e uma edição `open` viva de
+outro arquivo de teste rodando em paralelo quebra o teste (i)
+da B3 parte 2 ("sem edição open, a vigente é a draft mais
+recente" — `is_current` é global). Provado por reprodução:
+B3 parte 2 + follow-up juntos falhavam (i)
+deterministicamente com seed `open`; com os seeds de volta a
+`draft` e o portão nos pontos de entrada, a suite passa.
+
+### 3. Achados da terceira via fechados nesta PR
+
+**Nº 2 — pontos órfãos: DECISÃO — filtrar o ranking por jogo
+finalizado.** `GET /bolao/ranking` faz LEFT JOIN de
+`bolao_scoring` com o filtro `m.status = 'finished' AND
+scores NOT NULL` na condição do JOIN (não no WHERE): o
+usuário cujos pontos somem continua aparecendo, com 0, em vez
+de desaparecer. Só é alcançável por manipulação direta no
+banco (o sync nunca reverte `finished`); é reversível — se o
+jogo voltar a `finished`, os pontos voltam sem re-apuração.
+`GET /bolao/me/history` NÃO filtra: é a trilha de auditoria
+(inclui os ajustes de correção).
+
+**Nº 3 — usuário só com palpites tardios: DECISÃO — aparece
+no ranking com 0.** A base do ranking mudou de
+`bolao_scoring` para `bolao_predictions` (todos os
+participantes da edição) com LEFT JOIN para a apuração;
+`scored_predictions` conta as linhas de apuração e os pontos
+são COALESCE para 0. Quem participou aparece; quem não
+pontuou aparece com 0.
+
+**Nº 4 — corrida B3↔B4: travada com lock na linha do jogo.**
+`POST /bolao/predictions` agora roda numa transação curta:
+leitura do jogo com `FOR UPDATE` → checagem do lock (inclui
+edição fechada) → checagem do perfil → upsert → COMMIT.
+`scoreBolaoMatch` lê o jogo com o mesmo `FOR UPDATE` dentro
+da sua transação, então os dois caminhos se serializam por
+jogo: ou o palpite entra primeiro e é apurado com o valor
+novo, ou a apuração entra primeiro e o palpite é recusado
+(jogo `finished`). Transações curtas (milissegundos) — não a
+transação longa ociosa descartada no comentário do lock de
+ingestão.
+
+**Nº 7 — leitura do jogo fora da transação: corrigido.**
+`scoreBolaoMatch` agora lê o jogo DENTRO da transação
+(`BEGIN` → `SELECT ... FOR UPDATE` → validação → apuração →
+`COMMIT`); retornos antecipados fazem ROLLBACK; o ROLLBACK do
+catch é defensivo (`.catch(() => undefined)`) para não
+mascarar o erro original. Nenhuma regra de pontuação mudou.
+
+### 4. Regulamento
+
+`docs/REGULAMENTO.md` documenta as regras que já valem no
+código (pontuação, desempate, palpite tardio, correção com
+`--force`, sorteio, prêmios, cadastro, idade mínima, gratuidade
+e caráter promocional). Uma pendência operacional permanece
+aberta e está declarada no regulamento sem inventar nada:
+**o procedimento do sorteio público** (data, formato e
+registro do resultado) ainda será definido antes do anúncio
+do pódio.
+
+**Testes em `test/bolao-b5.test.ts` (10 testes (a)–(j), dados
+sintéticos + cliente FERJ falso):** (a) gatilho apura jogo
+finalizado automaticamente, 2ª rodada sem duplicação; (b)
+correção automática após sync `--force` (A 2x1 10→0, B 1x2
+0→3, `points_adjusted` -7, histórico com 4 lançamentos: 2
+originais + 2 ajustes seq 1); (c) `draft` pula a apuração e
+apura na rodada após a abertura; (d) transições com recusas;
+(e) endpoints HTTP de admin (401/400/404/409) + fechada
+bloqueia palpite, `draft`/`open` aceitam; (f) ranking sem
+pontos órfãos (jogo fora de `finished` → [0,0]; voltando →
+[3,0]); (g) usuário só com palpite tardio aparece com 0; (h)
+corrida: POST HTTP bloqueado pelo lock do jogo, depois 409
+após o `finished` commitar, palpite inalterado; (i) 5
+chamadas simultâneas de `scoreBolaoMatch` — uma apura,
+quatro `already_scored`, sem erros nem duplicatas; (j) CLI
+recusa `draft` (exit 1) e apura depois da abertura.
+Ajustes em testes existentes: B4 (j) e follow-up (e) abrem a
+edição (com retry em "outra edicao ja esta aberta") antes do
+CLI e fecham depois; B1 (h) marca os 4 jogos como `finished`
+2x1 antes de inserir as linhas de apuração (filtro nº 2); B3
+parte 2 (i) ganhou espera por polling (até 30s) por nenhuma
+edição `open` antes de afirmar (estado global, sensível a
+arquivos paralelos).
+
+**Evidência de testes (2026-12-10):** build 0 erros; B5
+dirigidos 10/10; 7 arquivos do bolão juntos 90/90; suite
+completa com `DATABASE_URL` exportado: 427 passou / 0 falhou
+/ 5 pulados (rodadas 2 e 6; só o `ai-cache` pré-existente
+falha em nível de arquivo — guarda "banco sem artigos").
+Outras rodadas mostraram flakiness paralela pré-existente
+(rodada 1: B5 (g) falhou 1x; rodada 3: colapso sistêmico com
+9 arquivos falhando, incluindo arquivos não tocados, e 62
+pulados; rodada 5: B5 (f)/(g)/(h)) — nenhum dos casos se
+reproduziu isolado, no subconjunto do bolão ou nas rodadas
+limpas; registrado honestamente no corpo da PR.
+
+**Pendentes após a B5:** F6 (horários exatos e IDs de filtro
+2027 da FERJ, para janeiro); procedimento do sorteio público
+(data/formato/registro); passos manuais B1 de Marlon
+(Supabase URL Configuration; Render `SUPABASE_URL` /
+`SUPABASE_ANON_KEY`); follow-ups baixos da B1; remoção futura
+do campo legado `points_scorer` de `GET /bolao/me/history`.

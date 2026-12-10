@@ -6,6 +6,7 @@ import { loadFeedCache, saveFeedCache } from '../lib/offline';
 import { ClusterCard as Card } from '../components/ClusterCard';
 import { SkeletonList } from '../components/Skeleton';
 import { Disclaimer } from '../components/Disclaimer';
+import { FilterMenu } from '../components/FilterMenu';
 
 const FALLBACK_CATEGORIES: CategoryInfo[] = [
   { slug: 'jogo', name: 'Jogo' },
@@ -137,29 +138,37 @@ export function FeedPage({ favoriteIds, onToggleFavorite, onOpen }: Props) {
       onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
     >
-      <h2 className="feed-title">
-        Últimas do <span className="feed-title-accent">Gigante</span>
-      </h2>
-      <div className="filters" role="group" aria-label="Filtrar por categoria">
-        <button
-          type="button"
-          className={`chip chip-filter ${category === null ? 'active' : ''}`}
-          aria-pressed={category === null}
-          onClick={() => setCategory(null)}
+      <div className="section-header">
+        <h2 className="feed-title">
+          Últimas do <span className="feed-title-accent">Gigante</span>
+        </h2>
+        <FilterMenu
+          label="Filtros"
+          activeLabel={category === null ? 'Todas' : categoryLabel(category)}
         >
-          Todas
-        </button>
-        {categories.map((c) => (
-          <button
-            key={c.slug}
-            type="button"
-            className={`chip chip-filter ${category === c.slug ? 'active' : ''}`}
-            aria-pressed={category === c.slug}
-            onClick={() => setCategory(c.slug)}
-          >
-            {categoryLabel(c.slug)}
-          </button>
-        ))}
+          <p className="filter-menu-group-label">Categoria</p>
+          <div className="filters" role="group" aria-label="Filtrar por categoria">
+            <button
+              type="button"
+              className={`chip chip-filter ${category === null ? 'active' : ''}`}
+              aria-pressed={category === null}
+              onClick={() => setCategory(null)}
+            >
+              Todas
+            </button>
+            {categories.map((c) => (
+              <button
+                key={c.slug}
+                type="button"
+                className={`chip chip-filter ${category === c.slug ? 'active' : ''}`}
+                aria-pressed={category === c.slug}
+                onClick={() => setCategory(c.slug)}
+              >
+                {categoryLabel(c.slug)}
+              </button>
+            ))}
+          </div>
+        </FilterMenu>
       </div>
 
       <Disclaimer />

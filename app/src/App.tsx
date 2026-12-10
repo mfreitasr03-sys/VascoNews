@@ -2,18 +2,19 @@ import { useCallback, useEffect, useState } from 'react';
 import type { ClusterCard } from './types';
 import { loadFavorites, loadTheme, saveTheme, toggleFavorite, type Theme } from './lib/storage';
 import { FeedPage } from './pages/FeedPage';
-import { TrendingPage } from './pages/TrendingPage';
+import { VideosPage } from './pages/VideosPage';
 import { SearchPage } from './pages/SearchPage';
 import { FavoritesPage } from './pages/FavoritesPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { ClusterDetail } from './components/ClusterDetail';
 import { HomeView } from './components/HomeView';
 
-type Tab = 'feed' | 'trending' | 'search' | 'favorites' | 'settings';
+// Etapa 3.7: a aba 'Vídeos' substitui a 'Em alta' (🔥) na barra inferior.
+type Tab = 'feed' | 'videos' | 'search' | 'favorites' | 'settings';
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'feed', label: 'Feed', icon: '📰' },
-  { id: 'trending', label: 'Em alta', icon: '🔥' },
+  { id: 'videos', label: 'Vídeos', icon: '▶' },
   { id: 'search', label: 'Buscar', icon: '🔍' },
   { id: 'favorites', label: 'Favoritos', icon: '☆' },
   { id: 'settings', label: 'Config', icon: '⚙' },
@@ -21,7 +22,7 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
 
 const TAB_TITLES: Record<Tab, string> = {
   feed: 'Feed',
-  trending: 'Em alta',
+  videos: 'Vídeos',
   search: 'Buscar',
   favorites: 'Favoritos',
   settings: 'Configurações',
@@ -107,13 +108,7 @@ export function App() {
             ) : (
               <h1 className="page-title">{TAB_TITLES[tab]}</h1>
             )}
-            {tab === 'trending' && (
-              <TrendingPage
-                favoriteIds={favoriteIds}
-                onToggleFavorite={handleToggleFavorite}
-                onOpen={openCluster}
-              />
-            )}
+            {tab === 'videos' && <VideosPage />}
             {tab === 'search' && <SearchPage />}
             {tab === 'favorites' && <FavoritesPage />}
             {tab === 'settings' && <SettingsPage theme={theme} onThemeChange={setTheme} />}

@@ -15,10 +15,11 @@ Vasco da Gama em um único feed rápido e limpo.
   `clusters`, `article_clusters` (apoio ao agrupamento),
   `users`, `favorites`, `preferences`. Índices por data, fonte e busca
   full-text em português (`tsvector` + GIN). Trigger mantém o `search_vector`.
-- **Ingestão RSS** de 9 fontes verificadas (ver `config/sources.config.json`),
+- **Ingestão RSS** de 10 fontes verificadas (ver `config/sources.config.json`),
   com checagem de `robots.txt` (cache 24h), normalização, dedup por hash da
   URL + similaridade de título (Jaccard, threshold 0,85, janela 48h) e vínculo
-  básico de cluster.
+  básico de cluster. O Netvasco (10ª fonte) entra com filtro de Fonte: só
+  matérias republicadas de GE, X, Lance, UOL ou Gazeta (migration 010).
 - **Ingestão YouTube** via Data API v3 (canais configuráveis; sem
   `YOUTUBE_API_KEY` o ingestor apenas loga `skipped` e não quebra).
 - **Worker agendado** a cada 10 min (`node-cron`, sem depender de cron do SO),
@@ -353,10 +354,14 @@ curl localhost:3000/videos/<video_id-do-youtube>
 | POST | `/admin/takedowns` | Registra uma retirada (token `INGEST_TOKEN`). Corpo: `content_kind` (`article`/`video`), `url` ou `content_ref`, `requested_by`, `reason?` |
 | GET | `/admin/takedowns` | Lista as retiradas (auditoria; token `INGEST_TOKEN`) |
 | POST | `/admin/takedowns/:id/revoke` | Revoga uma retirada — nova autorização/fundamento (token `INGEST_TOKEN`) |
+| POST | `/bolao/profile` | Cria/atualiza o perfil do Bolão (auth Supabase; corpo: `name`, `phone`, `age_confirmed: true`) |
+| GET | `/bolao/me` | Perfil do próprio usuário (auth Supabase) |
+| GET | `/bolao/me/history` | Histórico de pontos do usuário (auth Supabase; `limit`) |
+| GET | `/bolao/ranking` | Ranking público por edição (`edition_id` obrigatório; `limit`). Sem e-mail/telefone |
 
 As rotas `/api/articles`, `/api/articles/:id`, `/api/sources`,
 `/api/categories`, `/api/feed` e `/api/clusters/:id` são aliases das mesmas
-rotas. Todas as respostas trazem o header `X-Vasco-News-Disclaimer` e só
+rotas. As rotas do Bolão também têm aliases `/api/bolao/*`. Todas as respostas trazem o header `X-Vasco-News-Disclaimer` e só
 incluem título, trecho curto, miniatura, fonte, data e link original —
 exceto o artigo republicado integralmente, que inclui o texto completo
 com origem, autor e base (ver Política Editorial).
