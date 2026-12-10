@@ -1580,3 +1580,72 @@ sem perfil, scorer → 400, GET só os meus + filtros, dois usuários
 no mesmo jogo, 503, alias `/api/`).** Padrão de `bolao-b1.test.ts`
 (verificador stubado via `setAuthVerifier`, migrations 001–014
 aplicadas, `DATABASE_URL` exportado).
+
+## Bolão — etapa B3 (back, parte 2): jogos + edições + alias de palpites (sem migration nova)
+
+**Escopo (autorização de Marlon, 2026-12-10 ~01:36 -03; prompt da
+auditoria, 2026-12-10 ~02:05 -03):** só o backend que faltava para
+o front montar as telas de palpite — `GET /bolao/matches` e
+`GET /bolao/editions` (ambos também sob `/api/`), em
+`src/server.ts`, mais o alias `GET /bolao/me/predictions`. A PR #34
+(palpites) já estava mergeada quando esta parte 2 foi construída
+(main `ae71167`). As telas são front (outro chat) e usam estes
+endpoints. NADA de B4 (apuração) nesta etapa.
+
+**Sem migration nova:** o schema da B0 já cobre tudo —
+`bolao_editions` (name/season/status/created_at) e `bolao_matches`
+(placar, kickoff_at anulável desde a 014, kickoff_date, venue,
+status). A edição vigente é DERIVADA do status, não é coluna.
+
+**Edição vigente (is_current) — DECISÃO:** a `'open'` mais
+recente, se houver; senão a `'draft'` mais recente; senão a mais
+recente (mesmo `'closed'`). Determinístico (`created_at DESC, id
+ASC`). Hoje só existe o Carioca 2027 (`'draft'`, criado pelo sync)
+— ele é a vigente até que uma edição `'open'` apareça ou uma mais
+recente seja criada. Nada nestes endpoints muda status: abrir ou
+fechar edição é decisão de operação (B5/lançamento), não de
+endpoint. `GET /bolao/editions` lista todas as edições
+(`created_at DESC`) com `is_current`; `GET /bolao/matches` sem
+`edition_id` usa a vigente, e com `edition_id` usa a pedida
+(404 se inexistente; 400 se malformado; 404 se não há nenhuma
+edição cadastrada).
+
+**GET /bolao/matches — resposta:** `{ edition, matches: [...] }`,
+cada jogo com `{ id, edition_id, round, home_team, away_team,
+kickoff_at, kickoff_date, venue, status, home_score, away_score,
+prediction }`. A ordem é `kickoff_at ASC NULLS LAST,
+kickoff_date ASC NULLS LAST, round ASC, id ASC` (jogo sem hora vai
+por último). O `prediction` é o palpite DO PRÓPRIO usuário
+(`{ id, home_score, away_score, locked_at, created_at, updated_at
+}`) ou `null` — o `LEFT JOIN` filtra `user_id = sub`, o mesmo
+isolamento do `GET /bolao/predictions` (B3); o palpite de terceiros
+NUNCA aparece. Limite padrão 100, máx. 100.
+
+**Alias canônico — DECISÃO:** o front espera
+`GET /bolao/me/predictions` (mesma família de `/bolao/me` e
+`/bolao/me/history`, que ele já usa). O alias foi adicionado como
+rota do MESMO handler de `GET /bolao/predictions` — as duas rotas
+devolvem o mesmo corpo — e `/bolao/me/predictions` passa a ser o
+nome CANÔNICO, comunicado ao front no corpo da PR.
+`/bolao/predictions` continua funcionando e NÃO será removido
+(compatibilidade). Ambas também existem sob `/api/`.
+
+**Sem inventar hora:** `kickoff_at` NULL continua NULL na
+resposta; `kickoff_date` é só a data da rodada (AAAA-MM-DD). Este
+endpoint só LISTA — nada é travado pela data.
+
+**Códigos:** 401 sem token/inválido, 503 sem `SUPABASE_URL` /
+`SUPABASE_ANON_KEY` (via `requireBolaoAuth`, mesmo padrão da
+B1/B3); 400 `edition_id` malformado; 404 edição inexistente ou
+nenhuma edição cadastrada. NUNCA e-mail/telefone na resposta.
+
+**Testes em `test/bolao-b3-parte2.test.ts` (9 testes (a)–(i):
+edições com vigente marcada, matches na vigente, matches por
+edição, só o meu palpite, placar + kickoff NULL, 401, 400/404,
+alias canônico + aliases `/api/`, fallback da vigente para a
+draft mais recente — o (i) é o ÚLTIMO do arquivo porque apaga a
+edição 'open').** Determinismo sob execução paralela: nenhum
+outro arquivo de teste cria edição `'open'` (verificado por grep —
+todos usam `'draft'`), e as edições daqui têm `created_at`
+explícito em 2098 (mais recente que as edições "agora" dos outros
+arquivos).
