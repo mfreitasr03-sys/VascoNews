@@ -26,15 +26,19 @@
 //      (mesma chave ou mesmos times ±2 dias), a semente não duplica
 //      nem corrige a data de volta.
 //   3. Busca a Central de Jogos (visão do mês — 1 requisição; +1
-//      para o mês anterior nos 3 primeiros dias do mês) e extrai os
-//      jogos do Carioca Série A (o rótulo da competição decide — ver
-//      isCariocaSerieA em ferj.ts). Bloco malformado é pulado e
-//      contado (skipped_blocks); se NENHUM jogo válido for extraído
-//      de páginas que tinham blocos de jogo, a rodada falha com erro
+//      para o mês anterior nos 3 primeiros dias do mês) e, em
+//      temporada (jan–mar), o backfill da visão por dia dos 7 dias
+//      anteriores a hoje (F7 — fecha o gap da paginação do mês, que
+//      só renderiza a página 1). Extrai os jogos do Carioca Série A (o
+//      rótulo da competição decide — ver isCariocaSerieA em
+//      ferj.ts). Bloco malformado é pulado e contado
+//      (skipped_blocks); se NENHUM jogo válido for extraído de
+//      páginas que tinham blocos de jogo, a rodada falha com erro
 //      claro (layout da FERJ pode ter mudado). Em temporada (jan–mar),
 //      NENHUM bloco detectado em nenhuma página (0 válidos, 0
 //      ignorados, 0 pulados) também falha — mês vazio de verdade só
-//      completa ok fora da temporada (ex.: dezembro).
+//      completa ok fora da temporada (ex.: dezembro). Jogos que vêm
+//      no mês e no dia são deduplicados pela chave antes do upsert.
 //   4. Upsert dos jogos por ferj_key (UNIQUE por (edition_id,
 //      ferj_key) — migration 014): a data da rodada pode andar 1 dia
 //      na tabela detalhada, então, se a chave exata não casar, a
@@ -56,9 +60,11 @@
 //      da B2 para mata-mata). Data fora de qualquer janela e longe
 //      de todas (quase certamente erro de parse) é pulada com log.
 //
-// Orçamento (FERJ, sem teto): 1 requisição por rodada (a visão do
-// mês); 2 nos 3 primeiros dias do mês (mês anterior junto). Sem
-// polling, sem placar ao vivo.
+// Orçamento (FERJ, sem teto): 1 requisição por rodada fora da
+// temporada (a visão do mês); 2 nos 3 primeiros dias do mês (mês
+// anterior junto). Em temporada (jan–mar), +7 da visão por dia
+// (backfill F7) — até 8/dia, 9 nos dias 1–3. Sem polling, sem
+// placar ao vivo.
 //
 // Concorrência: o endpoint POST /bolao/admin/sync guarda a rodada
 // em curso em memória (409 se já houver uma); entre processos a
@@ -84,6 +90,16 @@ export const FERJ_TIMEZONE_OFFSET = '-03:00';
 
 /** Janela (em dias) da reconciliação de data: a data da rodada pode andar. */
 export const FERJ_DATE_RECONCILE_DAYS = 2;
+
+/**
+ * Dias de backfill da visão por dia em temporada (F7): a visão do
+ * mês só renderiza a página 1 (~2–4 dias em janeiro), então buscar
+ * os 7 dias ANTERIORES a hoje cobre um intervalo sem rodar de até
+ * ~7 dias (a visão do mês já cobre hoje e os dias recentes — o
+ * backfill é para os dias que caíram da página 1). Fora da
+ * temporada não há backfill (não há jogo).
+ */
+export const FERJ_DAY_BACKFILL_DAYS = 7;
 
 // ---------------------------------------------------------------------------
 // Semente: os 6 jogos do Vasco na Taça Guanabara 2027 (sorteio FERJ)
@@ -147,12 +163,15 @@ function daysBetween(a: string, b: string): number {
 }
 
 /**
- * Rodada de uma data: janela exata → o número da janela; depois da
- * última janela (mata-mata) → 7, 8, 9... na ordem das datas (o
- * chamador passa as datas desconhecidas já ordenadas — ver
- * assignFerjRounds); até 3 dias de uma janela (jogo remarcado) → a
- * rodada da janela mais próxima; fora disso → null (data sem rodada
- * conhecida — quase certamente erro de parse; o sync pula com log).
+ * Rodada de uma data: janela exata → o número da janela; jogo de
+ * grupo remarcado para até 3 dias de uma janela → a rodada da janela
+ * mais próxima (F4 — antes, qualquer data após o fim da última
+ * janela, 07/02, virava mata-mata 7+ mesmo sendo remarcação da
+ * rodada 6, ex.: 08–10/02); depois da última janela E longe dela
+ * (mata-mata) → 7, 8, 9... na ordem das datas (o chamador passa as
+ * datas desconhecidas já ordenadas — ver assignFerjRounds); fora
+ * disso → null (data sem rodada conhecida — quase certamente erro
+ * de parse; o sync pula com log).
  */
 export function roundForDate(
   date: string,
@@ -161,12 +180,9 @@ export function roundForDate(
   for (const w of FERJ_ROUND_WINDOWS) {
     if (date >= w.start && date <= w.end) return w.round;
   }
-  const lastEnd = FERJ_ROUND_WINDOWS[FERJ_ROUND_WINDOWS.length - 1].end;
-  if (date > lastEnd) {
-    const idx = knockoutDatesSorted.indexOf(date);
-    if (idx >= 0) return 7 + idx;
-    return 7 + knockoutDatesSorted.filter((d) => d < date).length;
-  }
+  // Remarcado perto de uma janela (até 3 dias): mantém a rodada da
+  // janela mais próxima — verificado ANTES do mata-mata, senão um
+  // jogo da rodada 6 remarcado para 08–10/02 ganharia número 7+.
   let best: { round: number; dist: number } | null = null;
   for (const w of FERJ_ROUND_WINDOWS) {
     const dist = Math.min(
@@ -176,14 +192,25 @@ export function roundForDate(
     if (!best || dist < best.dist) best = { round: w.round, dist };
   }
   if (best && best.dist <= 3) return best.round;
+  const lastEnd = FERJ_ROUND_WINDOWS[FERJ_ROUND_WINDOWS.length - 1].end;
+  if (date > lastEnd) {
+    const idx = knockoutDatesSorted.indexOf(date);
+    if (idx >= 0) return 7 + idx;
+    return 7 + knockoutDatesSorted.filter((d) => d < date).length;
+  }
   return null;
 }
 
 /** Atribui a rodada a cada jogo FERJ (mata-mata vira 7, 8, 9... por data). */
 export function assignFerjRounds(matches: FerjMatch[]): Map<string, number> {
   const lastEnd = FERJ_ROUND_WINDOWS[FERJ_ROUND_WINDOWS.length - 1].end;
+  // Só datas de mata-mata entram na contagem 7, 8, 9... — jogo de
+  // grupo remarcado para até 3 dias depois do fim da última janela
+  // mantém a rodada 6 (F4) e NÃO desloca a numeração do mata-mata
+  // (sem o filtro, um jogo em 08/02 empurraria o mata-mata de 21/02
+  // de 7 para 8).
   const knockoutDates = [...new Set(matches.map((m) => m.date))]
-    .filter((d) => d > lastEnd)
+    .filter((d) => d > lastEnd && daysBetween(lastEnd, d) > 3)
     .sort();
   const rounds = new Map<string, number>();
   for (const m of matches) {
@@ -250,6 +277,7 @@ interface MatchRow {
   id: string;
   ferj_key: string | null;
   status: string;
+  round: number | null;
   home_team: string;
   away_team: string;
   kickoff_at: string | null;
@@ -343,7 +371,7 @@ export async function syncBolaoFerj(
   ): Promise<MatchRow | null> {
     const key = buildFerjKey(match.date, match.homeTeam, match.awayTeam);
     const exact = await pool.query<MatchRow>(
-      `SELECT id, ferj_key, status, home_team, away_team, kickoff_at,
+      `SELECT id, ferj_key, status, round, home_team, away_team, kickoff_at,
               kickoff_date, venue, result_synced_at
          FROM bolao_matches WHERE edition_id = $1 AND ferj_key = $2`,
       [editionId, key],
@@ -354,7 +382,7 @@ export async function syncBolaoFerj(
     const to = new Date(`${match.date}T00:00:00Z`);
     to.setUTCDate(to.getUTCDate() + FERJ_DATE_RECONCILE_DAYS);
     const candidates = await pool.query<MatchRow>(
-      `SELECT id, ferj_key, status, home_team, away_team, kickoff_at,
+      `SELECT id, ferj_key, status, round, home_team, away_team, kickoff_at,
               kickoff_date, venue, result_synced_at
          FROM bolao_matches
         WHERE edition_id = $1 AND status = 'scheduled'
@@ -398,15 +426,22 @@ export async function syncBolaoFerj(
         const key = buildFerjKey(seed.date, seed.homeTeam, seed.awayTeam);
         const existing = await findExisting(edition.id, seed);
         if (existing) {
-          // Já existe (chave exata ou data reconciliada): só garante
-          // a rodada e o estádio quando ainda faltam — nunca mexe em
-          // data/hora que a FERJ já corrigiu.
-          await pool.query(
-            `UPDATE bolao_matches SET round = $2,
-               venue = COALESCE(venue, $3) WHERE id = $1`,
-            [existing.id, seed.round, seed.venue],
-          );
-          summary.matches_upserted += 1;
+          // Já existe (chave exata ou data reconciliada): a semente
+          // só escreve quando muda algo de fato (rodada diferente
+          // ou estádio ainda ausente) — re-toque sem mudança NÃO
+          // conta como upsert (F5: a 2ª rodada contava 6 "upserted"
+          // sem mudar nada). Nunca mexe em data/hora que a FERJ já
+          // corrigiu.
+          const roundChanged = existing.round !== seed.round;
+          const venueFilled = existing.venue == null && seed.venue != null;
+          if (roundChanged || venueFilled) {
+            await pool.query(
+              `UPDATE bolao_matches SET round = $2,
+                 venue = COALESCE(venue, $3) WHERE id = $1`,
+              [existing.id, seed.round, seed.venue],
+            );
+            summary.matches_upserted += 1;
+          }
           continue;
         }
         await pool.query(
@@ -440,6 +475,56 @@ export async function syncBolaoFerj(
       skippedBlocks += page.skippedBlocks;
       ignoredOtherCompetitions += page.ignoredOtherCompetitions;
     }
+
+    // F7 — backfill da visão por dia (só em temporada): a visão do
+    // mês só renderiza a página 1 (~2–4 dias em janeiro), então um
+    // intervalo sem rodar maior que isso perdia resultados. Buscar
+    // os 7 dias ANTERIORES a hoje cobre um gap de até ~7 dias (a
+    // visão do mês já cobre hoje e os dias recentes); além disso,
+    // resultados ainda podem ser perdidos — o workflow diário é a
+    // proteção, não o backfill. A página do dia tem a mesma
+    // estrutura da do mês (mesmo parser). Falha num dia isolado NÃO
+    // derruba a rodada: o mês já foi buscado — registra em log e
+    // segue com o que veio (a falha aparece no log e o workflow
+    // tenta de novo amanhã).
+    const inSeason = m >= 1 && m <= 3;
+    if (inSeason) {
+      const todayDate = new Date(Date.UTC(y, m - 1, d));
+      for (let back = FERJ_DAY_BACKFILL_DAYS; back >= 1; back--) {
+        const dayDate = new Date(todayDate);
+        dayDate.setUTCDate(dayDate.getUTCDate() - back);
+        const dy = dayDate.getUTCFullYear();
+        const dm = dayDate.getUTCMonth() + 1;
+        const dd = dayDate.getUTCDate();
+        try {
+          const page = await client.fetchDay(dy, dm, dd);
+          fetched.push(...page.matches);
+          skippedBlocks += page.skippedBlocks;
+          ignoredOtherCompetitions += page.ignoredOtherCompetitions;
+        } catch (err) {
+          log({
+            msg: 'bolao_ferj_day_failed',
+            date: `${dy}-${String(dm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+
+    // Mês e dias se sobrepõem: o mesmo jogo pode vir duas vezes —
+    // dedup pela chave antes de contar e de upsertar (senão o
+    // contador matches_upserted inflava).
+    {
+      const seenKeys = new Set<string>();
+      const deduped = fetched.filter((match) => {
+        const key = buildFerjKey(match.date, match.homeTeam, match.awayTeam);
+        if (seenKeys.has(key)) return false;
+        seenKeys.add(key);
+        return true;
+      });
+      fetched.length = 0;
+      fetched.push(...deduped);
+    }
     summary.fixtures_fetched = fetched.length;
     summary.skipped_blocks = skippedBlocks;
     summary.ignored_other_competitions = ignoredOtherCompetitions;
@@ -461,9 +546,8 @@ export async function syncBolaoFerj(
     // TIME_RE). Em temporada (jan–mar) isso é layout quebrado: a
     // Central de Jogos sempre lista partidas nesses meses. Fora da
     // temporada, 0 blocos pode ser mês vazio de verdade — completa ok.
-    const seasonMonth = m >= 1 && m <= 3;
     const totalBlocks = fetched.length + skippedBlocks + ignoredOtherCompetitions;
-    if (totalBlocks === 0 && seasonMonth) {
+    if (totalBlocks === 0 && inSeason) {
       return finish(
         'nenhum bloco de jogo detectado na FERJ em plena temporada (jan-mar); o layout da Central de Jogos pode ter mudado — ver src/bolao/ferj.ts',
       );

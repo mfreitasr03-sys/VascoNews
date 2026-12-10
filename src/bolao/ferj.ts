@@ -35,10 +35,18 @@
 //     por parse do texto visível da página, com jsdom.
 //
 // Limites (respeitados aqui, não só documentados):
-//   - 1 requisição por rodada (visão do mês — ver fetchMonth): a
-//     rodada diária busca o mês corrente; nos 3 primeiros dias do
-//     mês, busca também o mês anterior (para não perder resultados
-//     do fim do mês anterior se a rodada daquele dia falhou).
+//   - 1 requisição por rodada fora da temporada (visão do mês — ver
+//     fetchMonth): a rodada diária busca o mês corrente; nos 3
+//     primeiros dias do mês, busca também o mês anterior (para não
+//     perder resultados do fim do mês anterior se a rodada daquele
+//     dia falhou).
+//   - Em temporada (jan–mar), +7 requisições da visão por dia (ver
+//     fetchDay): os 7 dias anteriores a hoje, para fechar o gap da
+//     paginação da visão do mês (F7 — a página 1 só renderiza ~2–4
+//     dias em janeiro; sem o backfill, um intervalo sem rodar maior
+//     que isso perdia resultados). Total: até 8 requisições/dia em
+//     temporada (9 nos dias 1–3, com o mês anterior junto). Fora da
+//     temporada, segue 1/dia — não há jogo para recuperar.
 //   - Leitura leve, com o User-Agent do projeto (VascoNewsBot, que
 //     se identifica como agregador não-oficial — ver src/robots.ts).
 //   - Sem retries: 403/429/5xx ou falha de rede encerram a rodada
@@ -65,8 +73,10 @@
 // pulado e contado, nunca adivinhado. Limite do formato: a visão do
 // mês só renderiza a página 1 (~7 dias mais recentes, "Página 1 de
 // 10" no snapshot de nov/2026 — o total informado, 197 partidas, NÃO
-// está no HTML); o sync diário só precisa dos dias recentes, mas um
-// intervalo sem rodar maior que ~7 dias perde resultados.
+// está no HTML); o backfill da visão por dia (F7 — os 7 dias
+// anteriores a hoje, em temporada) cobre um intervalo sem rodar de
+// até ~7 dias; além disso, resultados ainda podem ser perdidos — o
+// workflow diário é a proteção, não o backfill.
 // Os testes usam fixtures HTML sintéticas com as linhas REAIS da
 // página (nunca rede ao vivo) + os snapshots reais da Central de
 // Jogos como regressão — ver test/bolao-ferj.test.ts.
@@ -176,6 +186,12 @@ export interface FerjClientOptions {
 
 export interface FerjClient {
   fetchMonth(year: number, month: number): Promise<FerjMonthPage>;
+  /**
+   * Visão por dia (backfill F7 — fecha o gap da paginação do mês):
+   * 1 requisição por dia. A página tem a mesma estrutura da do mês
+   * (cabeçalho do dia + blocos), então o parser é o mesmo.
+   */
+  fetchDay(year: number, month: number, day: number): Promise<FerjMonthPage>;
   usage(now?: Date): FerjUsage;
 }
 
@@ -589,7 +605,7 @@ export function parseFerjMatchesPage(
 }
 
 // ---------------------------------------------------------------------------
-// Cliente HTTP (visão do mês — 1 requisição por rodada)
+// Cliente HTTP (visão do mês + visão por dia — 1 requisição por página)
 // ---------------------------------------------------------------------------
 
 export function createFerjClient(opts: FerjClientOptions = {}): FerjClient {
@@ -610,14 +626,25 @@ export function createFerjClient(opts: FerjClientOptions = {}): FerjClient {
     return url.toString();
   }
 
-  async function fetchMonth(year: number, month: number): Promise<FerjMonthPage> {
-    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
-      throw new FerjError(0, `ano invalido para a FERJ: ${year}`);
-    }
-    if (!Number.isInteger(month) || month < 1 || month > 12) {
-      throw new FerjError(0, `mes invalido para a FERJ: ${month}`);
-    }
-    const url = buildMonthUrl(year, month);
+  function buildDayUrl(year: number, month: number, day: number): string {
+    // Visão por dia (backfill F7): mesmo padrão da do mês, com
+    // `visao=dia` + `dia` — sem `tab` (a página sem filtro de aba
+    // traz agendados e encerrados; verificado ao vivo em 2026-12-10
+    // na página do dia 10/12/2026) e sem ids de filtro (ainda
+    // desconhecidos para 2027 — ver F6 em docs/DECISOES.md).
+    const url = new URL(`${baseUrl}/partidas`);
+    url.searchParams.set('visao', 'dia');
+    url.searchParams.set('dia', String(day));
+    url.searchParams.set('mes', String(month));
+    url.searchParams.set('ano', String(year));
+    url.searchParams.set('genero', genero);
+    if (opts.campeonatoId != null) url.searchParams.set('campeonatoId', String(opts.campeonatoId));
+    if (opts.serieId != null) url.searchParams.set('serieId', String(opts.serieId));
+    if (opts.categoriaId != null) url.searchParams.set('categoriaId', String(opts.categoriaId));
+    return url.toString();
+  }
+
+  async function fetchPage(url: string, year: number, month: number): Promise<FerjMonthPage> {
     let res: Awaited<ReturnType<FerjFetchFn>>;
     try {
       res = await fetchFn(url, {
@@ -652,8 +679,33 @@ export function createFerjClient(opts: FerjClientOptions = {}): FerjClient {
     return { ...parsed, requestsUsed: 1 };
   }
 
+  async function fetchMonth(year: number, month: number): Promise<FerjMonthPage> {
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+      throw new FerjError(0, `ano invalido para a FERJ: ${year}`);
+    }
+    if (!Number.isInteger(month) || month < 1 || month > 12) {
+      throw new FerjError(0, `mes invalido para a FERJ: ${month}`);
+    }
+    return fetchPage(buildMonthUrl(year, month), year, month);
+  }
+
+  async function fetchDay(year: number, month: number, day: number): Promise<FerjMonthPage> {
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+      throw new FerjError(0, `ano invalido para a FERJ: ${year}`);
+    }
+    if (!Number.isInteger(month) || month < 1 || month > 12) {
+      throw new FerjError(0, `mes invalido para a FERJ: ${month}`);
+    }
+    const daysInMonth = new Date(year, month, 0).getDate();
+    if (!Number.isInteger(day) || day < 1 || day > daysInMonth) {
+      throw new FerjError(0, `dia invalido para a FERJ: ${day}/${month}/${year}`);
+    }
+    return fetchPage(buildDayUrl(year, month, day), year, month);
+  }
+
   return {
     fetchMonth,
+    fetchDay,
     usage(now) {
       return getFerjUsage(now);
     },

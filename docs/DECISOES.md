@@ -1308,9 +1308,11 @@ campeonato/série/categoria opcionais por env, ainda desconhecidos
 para 2027). User-Agent identifica o projeto (`VascoNewsBot`).
 Timeout de 20 s; SEM retries — 403/429 viram `FerjError` claro e a
 rodada falha em vez de insistir. Contador de uso por data UTC em
-memória. **Orçamento: 1 requisição/dia** (mês corrente; nos dias 1–3
-também o mês anterior, para não perder resultados do fim do mês
-anterior — 2 requisições nesses dias).
+memória. **Orçamento: 1 requisição/dia fora da temporada** (mês
+corrente; nos dias 1–3 também o mês anterior, para não perder
+resultados do fim do mês anterior — 2 requisições nesses dias);
+**em temporada (jan–mar), +7 da visão por dia (backfill F7) — até
+8/dia, 9 nos dias 1–3.**
 
 **Parser (`parseFerjMatchesPage`, jsdom + linhas de texto visível):**
 cabeçalhos de dia; hora colada ao status quando há status
@@ -1374,7 +1376,7 @@ precisa tratar jogo sem hora (ver pendências).
 **Sincronização (`src/bolao/sync-ferj.ts`, idempotente):** resolve a
 edição (nunca toca em `api_league_id`/`api_season`) → semente (só
 Carioca 2027; não duplica nem regride data/hora que a FERJ já
-corrigiu) → busca mês corrente (+ anterior nos dias 1–3) → upsert
+corrigiu; re-toque sem mudança NÃO conta como upsert — F5) → busca mês corrente (+ anterior nos dias 1–3) → upsert
 por `ferj_key` + reconciliação de data (mesmos times canônicos num
 raio de ±2 dias corrigem a linha em vez de duplicar — a data da
 rodada pode andar 1 dia na tabela detalhada) → hora preenchida
@@ -1384,7 +1386,8 @@ encerrados (`result_source='ferj'`; cancelado só sai de
 'scheduled' — jogo encerrado com resultado não volta para
 cancelado). Rodadas: janelas da Taça Guanabara (R1 13–14/01, R2
 17–18/01, R3 20–21/01, R4 23–24/01, R5 30–31/01, R6 06–07/02);
-mata-mata sem janela vira 7, 8, 9… na ordem das datas; data longe
+jogo de grupo remarcado para até 3 dias depois da última janela
+mantém a rodada 6 (F4 — antes virava mata-mata 7+); mata-mata sem janela vira 7, 8, 9… na ordem das datas; data longe
 de tudo vira rodada desconhecida e o jogo é pulado com log (nunca
 escrito sem rodada). **Layout mudou?** Se havia blocos com cara de
 jogo e NENHUM foi extraído, a rodada falha com erro claro em vez de
@@ -1395,7 +1398,14 @@ da temporada. **Limite do formato: a visão do mês só renderiza a
 página 1 (~7 dias mais recentes — "Página 1 de 10" no snapshot de
 nov/2026; o total informado, 197 partidas, NÃO está no HTML).** O
 sync diário só precisa dos dias recentes, mas um intervalo sem
-rodar maior que ~7 dias perde resultados.
+rodar maior que ~7 dias perde resultados — **F7 (limpeza pós-B2.1):
+em temporada, a rodada busca também a visão por dia dos 7 dias
+anteriores a hoje (a visão do mês já cobre hoje e os dias recentes;
+mesma estrutura da do mês, mesmo parser; sem `tab`, URL
+verificada ao vivo em 2026-12-10 na página do dia 10/12/2026),
+deduplica mês+dia pela chave e cobre um gap de até ~7 dias; falha
+num dia isolado não derruba a rodada (log `bolao_ferj_day_failed`
+e segue com o que veio).**
 
 **Endpoints (`src/server.ts`) — contrato INALTERADO para o workflow:**
 `POST /bolao/admin/sync` (202/409, mesmo `INGEST_TOKEN`) e
@@ -1410,15 +1420,15 @@ resumo JSON. O workflow diário (`.github/workflows/bolao-sync.yml`,
 cron 12:00 UTC = 09:00 BRT, secret `INGEST_TOKEN`, já no repo pela
 PR #31) segue funcionando **sem alteração**.
 
-**Testes em `test/bolao-ferj.test.ts` (24 testes: parser — mês
+**Testes em `test/bolao-ferj.test.ts` (26 testes: parser — mês
 2027-01, dias reais 05/12 e 10/12/2026, placar em duas linhas,
 "10" ambíguo, nomes/chave, guarda da competição, rodadas,
 kickoffIso, regressão nos snapshots reais (s)/(t), "xSem placar"
 e pênaltis (u); cliente — URL + User-Agent, 403, falha de rede,
-mês inválido; migration 014 2x + UNIQUE; sync com fake — semente,
+mês inválido, visão por dia (x); migration 014 2x + UNIQUE; sync com fake — semente,
 idempotência, página de janeiro, reconciliação de data, semente
 só no Carioca 2027, página vazia, layout mudado, 0 blocos em
-temporada (v); HTTP — 503/401/202/409/status com resumo FERJ).**
+temporada (v), backfill por dia (w); HTTP — 503/401/202/409/status com resumo FERJ).**
 O teste (o) de `test/bolao-b2.test.ts` foi retrabalhado para a FERJ
 (fake FERJ de 3 jogos/1 resultado; sem chave, página vazia
 completa ok com 0 jogos — fora da temporada). Fixtures sintéticas
@@ -1452,12 +1462,34 @@ em vez de completar ok; (F3) "SÉRIE A2" não casa mais na guarda;
 **Fragilidades conhecidas:** scraping de HTML — qualquer mudança de
 layout quebra o parser (a guarda de layout falha alto, mas alguém
 precisa olhar e corrigir); a visão do mês só renderiza a página 1
-(~7 dias mais recentes) — um intervalo sem rodar maior que ~7 dias
-perde resultados; rótulo exato da Série A 2027 e ids de filtro
+(~7 dias mais recentes) — o backfill por dia (F7) cobre um gap de
+até ~7 dias em temporada; além disso, resultados ainda podem ser
+perdidos; rótulo exato da Série A 2027 e ids de filtro
 ainda não vistos (janeiro); horários/estádios exatos só com a
 tabela detalhada (início de janeiro de 2027); `robots.txt` 404 —
 nada proíbe expressamente, mas também nada autoriza; a FERJ pode
 bloquear o acesso (403/429 → erro claro, sem retry).
+
+**Limpeza pós-B2.1 (2026-12-10, PR a abrir):** follow-ups da
+auditoria da PR #32, rodada 2 — **F4** (jogo de grupo remarcado
+para até 3 dias depois da última janela mantém a rodada 6, e a
+numeração do mata-mata não desloca), **F5** (re-toque da semente
+sem mudança não conta como upsert), **F7** (backfill da visão por
+dia dos últimos 7 dias em temporada; falha num dia isolado não
+derruba a rodada) — os três implementados com testes (h)/(m)/(n)/
+(w)/(x); **F6 (NÃO implementável agora): os ids de filtro de
+janeiro (`BOLAO_FERJ_CAMPEONATO_ID`, `BOLAO_FERJ_SERIE_ID`,
+`BOLAO_FERJ_CATEGORIA_ID`) ainda NÃO são descobríveis — a tabela
+2027 da FERJ não foi publicada (o menu já lista "Carioca 2027",
+mas sem ids na página até agora). NÃO inventar ids: quando a FERJ
+cadastrar o campeonato (janeiro), descobrir os ids na própria
+página (URL/parâmetros da Central de Jogos) e definir as envs no
+Render; até lá, o cliente busca sem filtro de campeonato e o
+rótulo da competição decide (ver `isCariocaSerieA`).** Fixtures
+mortas da API-Football (`test/fixtures/api-football-events-*` e
+`api-football-lineups-*`, sem referência em código) removidas; as
+fixtures `api-football-fixtures-*` e `api-football-leagues-carioca`
+ficam (o `check-coverage` ainda as usa como diagnóstico).
 
 Pendências: B3 (telas + palpites — tratar jogo sem hora no
 travamento) e B4 (apuração); confirmar o rótulo exato da Série A
