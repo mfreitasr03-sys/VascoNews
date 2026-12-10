@@ -1,0 +1,126 @@
+/* Vídeos (Etapa 3.7): estilos da aba de Vídeos. Reusa as variáveis de tema
+   e as classes de card/chip de styles.css — nada de cor nova além do
+   vermelho de acento já existente. Sem escudo nem logos de terceiros. */
+
+/* Miniatura 16/9 com selos sobrepostos (duração / Ao vivo / play). */
+.video-thumb-wrap {
+  position: relative;
+  display: block;
+  width: 100%;
+}
+
+.video-thumb {
+  aspect-ratio: 16 / 9;
+}
+
+/* Sem miniatura, o fallback usa a mesma altura da thumb de vídeo. */
+.video-thumb-wrap .card-thumb-fallback {
+  aspect-ratio: 16 / 9;
+}
+
+.video-duration {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.8);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.live-badge {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--accent-solid);
+  color: var(--accent-contrast);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.video-play {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 18px;
+  transform: translate(-50%, -50%);
+}
+
+.video-channel {
+  font-weight: 700;
+  color: var(--text);
+}
+
+/* Player: iframe oficial do YouTube em 16/9. */
+.video-player {
+  margin: 4px 4px 16px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.video-player-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+}
+
+.video-player-frame iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.video-player-blocked {
+  padding: 16px 16px 4px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 14.5px;
+}
+
+.video-player-blocked p {
+  margin: 12px 0;
+}
+
+.video-player-body {
+  padding: 14px 14px 12px;
+}
+
+.video-player-title {
+  margin: 0 0 6px;
+  font-family: 'Oswald', 'Archivo', system-ui, sans-serif;
+  font-weight: 600;
+  font-size: 18px;
+  line-height: 1.35;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.video-player-meta {
+  margin: 0 0 12px;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+
+.video-player .page-note {
+  margin: 12px 0 0;
+}

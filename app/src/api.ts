@@ -1,4 +1,4 @@
-// Cliente da API do backend (Etapas 1 e 2).
+// Cliente da API do backend (Etapas 1, 2 e 3.7).
 // Base por env (VITE_API_URL), com default documentado para dev local.
 // Nenhuma URL fixa no código além do default local.
 
@@ -7,7 +7,9 @@ import type {
   CategoryInfo,
   ClusterDetail,
   FeedResponse,
+  PublicVideo,
   SourceInfo,
+  VideosResponse,
 } from './types';
 
 export const API_BASE = (
@@ -93,6 +95,39 @@ export function fetchFeed(opts: {
 
 export function fetchCluster(id: string): Promise<ClusterDetail> {
   return fetchJson<ClusterDetail>(`/clusters/${encodeURIComponent(id)}`);
+}
+
+// Etapa 3.7 — vídeos: GET /videos (filtros por canal, categoria e ao
+// vivo, paginado por cursor) e GET /videos/:id. Mesmas regras do
+// /feed: channel e category são slugs; live só aceita 'true'/'false'.
+export function buildVideosUrl(opts: {
+  channel?: string;
+  category?: string;
+  live?: boolean;
+  cursor?: string;
+  limit?: number;
+}): string {
+  const params = new URLSearchParams();
+  if (opts.channel) params.set('channel', opts.channel);
+  if (opts.category) params.set('category', opts.category);
+  if (opts.live !== undefined) params.set('live', String(opts.live));
+  if (opts.cursor) params.set('cursor', opts.cursor);
+  params.set('limit', String(opts.limit ?? 20));
+  return `/videos?${params.toString()}`;
+}
+
+export function fetchVideos(opts: {
+  channel?: string;
+  category?: string;
+  live?: boolean;
+  cursor?: string;
+  limit?: number;
+}): Promise<VideosResponse> {
+  return fetchJson<VideosResponse>(buildVideosUrl(opts));
+}
+
+export function fetchVideo(id: string): Promise<PublicVideo> {
+  return fetchJson<PublicVideo>(`/videos/${encodeURIComponent(id)}`);
 }
 
 export function fetchArticles(opts: {
