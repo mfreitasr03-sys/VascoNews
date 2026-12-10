@@ -29,7 +29,8 @@
 //       não duplica nada;
 //   (l) force: re-busca eventos sem dobrar os gols;
 //   (m) liga errada (nome sem "Carioca") → sincronização recusada,
-//       sem escrever jogos;
+//       sem escrever jogos e sem criar a edição (a guarda roda
+//       antes de qualquer escrita);
 //   (n) teto esgotado no meio da rodada → para com
 //       budget_exhausted=true e resumo parcial;
 //   (o) HTTP: POST /bolao/admin/sync 503 sem INGEST_TOKEN, 401 com
@@ -606,7 +607,7 @@ describe.skipIf(!dbAvailable)('bolão B2 — sync + HTTP (Postgres real)', () =>
     ]);
   });
 
-  it('(m) liga errada: sincronização recusada sem escrever jogos', async () => {
+  it('(m) liga errada: sincronização recusada sem escrever nada (nem criar a edição)', async () => {
     const fake = new FakeApiFootballClient({ wrongLeague: true });
     const summary = await syncBolaoEdition(
       pool,
@@ -615,6 +616,13 @@ describe.skipIf(!dbAvailable)('bolão B2 — sync + HTTP (Postgres real)', () =>
     expect(summary.ok).toBe(false);
     expect(summary.error).toMatch(/nao e o Carioca/);
     expect(summary.matches_upserted).toBe(0);
+    // A guarda "Carioca" roda antes de qualquer escrita: nem a
+    // edição pode ter sido criada.
+    const editions = await pool.query<{ n: string }>(
+      'SELECT COUNT(*) AS n FROM bolao_editions WHERE name = $1',
+      ['BOLAO-B2-TESTE Liga Errada'],
+    );
+    expect(Number(editions.rows[0].n)).toBe(0);
     const matches = await pool.query<{ n: string }>(
       `SELECT COUNT(*) AS n FROM bolao_matches m
         JOIN bolao_editions e ON e.id = m.edition_id

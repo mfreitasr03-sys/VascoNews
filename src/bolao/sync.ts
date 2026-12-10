@@ -3,15 +3,17 @@
 //
 // O que a rodada faz (sempre NESTA ordem, idempotente — rodar duas
 // vezes não duplica nada):
-//   1. Resolve a edição (Campeonato Carioca 2027 por padrão, via
-//      env BOLAO_API_FOOTBALL_LEAGUE_ID / BOLAO_API_FOOTBALL_SEASON
-//      / BOLAO_EDITION_NAME): cria se não existir, com
-//      api_league_id/api_season da migration 013.
-//   2. Busca a lista de jogos (1 requisição: /fixtures?league&
+//   1. Busca a lista de jogos (1 requisição: /fixtures?league&
 //      season) e confere que o league.name devolvido contém
 //      "Carioca" — se o league id configurado estiver errado, a
 //      sincronização RECUSA escrever qualquer coisa (nada de
-//      importar o campeonato errado para dentro do bolão).
+//      importar o campeonato errado para dentro do bolão). Esta
+//      guarda roda ANTES de qualquer escrita: a edição só é
+//      resolvida/criada depois que a liga passa na guarda.
+//   2. Resolve a edição (Campeonato Carioca 2027 por padrão, via
+//      env BOLAO_API_FOOTBALL_LEAGUE_ID / BOLAO_API_FOOTBALL_SEASON
+//      / BOLAO_EDITION_NAME): cria se não existir, com
+//      api_league_id/api_season da migration 013.
 //   3. Upsert dos jogos por (edition_id, api_fixture_id) (UNIQUE,
 //      mas ainda 'scheduled' no banco vai para a fase 4; jogo
 //      cancelado na API vira 'cancelled' (só se ainda 'scheduled').
@@ -359,12 +361,10 @@ export async function syncBolaoEdition(
   };
 
   try {
-    const edition = await resolveEdition(pool, cfg);
-    summary.edition_id = edition.id;
-    summary.edition_name = edition.name;
-    summary.season = edition.season;
-
-    // Fase 1 — lista de jogos (1 requisição).
+    // Fase 1 — lista de jogos (1 requisição) + guarda "Carioca",
+    // ANTES de qualquer escrita: se a liga devolvida não for o
+    // Carioca, a sincronização é recusada sem criar/atualizar a
+    // edição e sem escrever nenhum jogo.
     const fixtures = await client.getFixtures(cfg.leagueId, cfg.season);
     summary.fixtures_fetched = fixtures.length;
     if (fixtures.length === 0) {
@@ -390,7 +390,13 @@ export async function syncBolaoEdition(
       }
     }
 
-    // Fase 2 — upsert dos jogos por (edition_id, api_fixture_id).
+    // Fase 2 — resolve a edição (só agora, com a liga já validada).
+    const edition = await resolveEdition(pool, cfg);
+    summary.edition_id = edition.id;
+    summary.edition_name = edition.name;
+    summary.season = edition.season;
+
+    // Fase 3 — upsert dos jogos por (edition_id, api_fixture_id).
     const rounds = assignRounds(fixtures);
     const byFixtureId = new Map<number, ApiFootballFixture>();
     for (const f of fixtures) byFixtureId.set(f.fixture.id, f);
@@ -417,7 +423,7 @@ export async function syncBolaoEdition(
       summary.matches_upserted += 1;
     }
 
-    // Fase 3 — resultados dos jogos encerrados sem resultado
+    // Fase 4 — resultados dos jogos encerrados sem resultado
     // sincronizado (1 requisição de eventos por jogo).
     const { rows: matches } = await pool.query<MatchRow>(
       `SELECT id, api_fixture_id, status, home_team, away_team, kickoff_at, result_synced_at
@@ -479,7 +485,7 @@ export async function syncBolaoEdition(
       summary.results_recorded += 1;
     }
 
-    // Fase 4 — jogadores dos jogos próximos sem jogadores (1
+    // Fase 5 — jogadores dos jogos próximos sem jogadores (1
     // requisição de lineups por jogo).
     const windowEnd = new Date(now.getTime() + cfg.playersWindowDays * 24 * 60 * 60 * 1000);
     const { rows: upcoming } = await pool.query<MatchRow>(
@@ -591,6 +597,7 @@ export async function getBolaoSyncStatus(
   const totals = await pool.query<{
     players_total: string;
     scorers_total: string;
+    matches_with_result: string;
     last_result_synced_at: string | null;
   }>(
     `SELECT
@@ -599,6 +606,8 @@ export async function getBolaoSyncStatus(
        (SELECT COUNT(*)::text FROM bolao_match_players p
          JOIN bolao_matches m ON m.id = p.match_id
         WHERE m.edition_id = $1 AND p.goals_scored > 0) AS scorers_total,
+       (SELECT COUNT(*)::text FROM bolao_matches
+         WHERE edition_id = $1 AND result_synced_at IS NOT NULL) AS matches_with_result,
        (SELECT MAX(result_synced_at) FROM bolao_matches WHERE edition_id = $1) AS last_result_synced_at`,
     [edition.id],
   );
@@ -615,7 +624,7 @@ export async function getBolaoSyncStatus(
     matches_scheduled: byStatus.get('scheduled') ?? 0,
     matches_finished: byStatus.get('finished') ?? 0,
     matches_cancelled: byStatus.get('cancelled') ?? 0,
-    matches_with_result: byStatus.get('finished') ?? 0,
+    matches_with_result: Number(t.matches_with_result),
     players_total: Number(t.players_total),
     scorers_total: Number(t.scorers_total),
     last_result_synced_at: t.last_result_synced_at,

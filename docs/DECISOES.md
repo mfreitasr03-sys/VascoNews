@@ -1130,7 +1130,8 @@ endpoint existir não garante dado populado para esta liga/temporada).
 O id da liga é configurável (`BOLAO_API_FOOTBALL_LEAGUE_ID`, padrão
 74); a sincronização verifica, a cada rodada, que o `league.name`
 devolvido contém "Carioca" e RECUSA escrever se não contiver
-(defesa contra league id errado), e o check-coverage sinaliza quando
+(defesa contra league id errado) — a guarda roda antes de qualquer
+escrita, então uma recusa não cria nem atualiza a edição —, e o check-coverage sinaliza quando
 o id encontrado difere do configurado.
 
 **O plano gratuito cabe para apuração programada diária, NÃO para
@@ -1165,9 +1166,11 @@ pênalti perdido não é gol; evento de time desconhecido é ignorado
 com log. Rodada: "Taça Guanabara - N" → N; mata-mata sem número
 ("Semi-finals", "Final") → max+1, +2... na ordem do apito.
 
-Sincronização (`src/bolao/sync.ts`, idempotente): resolve a edição
-(cria como 'draft' se não existir) → busca jogos → verifica a liga
-→ upsert por `api_fixture_id` → resultados dos encerrados sem
+Sincronização (`src/bolao/sync.ts`, idempotente): busca jogos →
+verifica a liga (guarda "Carioca" ANTES de qualquer escrita — se a
+liga devolvida não for o Carioca, a rodada é recusada sem criar a
+edição e sem escrever nenhum jogo) → resolve a edição (cria como
+'draft' se não existir) → upsert por `api_fixture_id` → resultados dos encerrados sem
 resultado (placar + `result_source='api-football'` +
 `result_synced_at`, com autores dos gols) → jogadores dos jogos
 próximos sem jogadores (titulares + reservas). Re-rodar não
@@ -1190,8 +1193,9 @@ Marlon na interface web do GitHub (a API retorna 403 para workflows
 — o GitHub App não tem permissão Workflows); sem ele, a
 sincronização não roda sozinha (ver docs/DEPLOY.md).
 
-Testes em `test/bolao-b2.test.ts` (15 testes: cliente — header,
-erros, teto diário, header de rate-limit; parsing — rodadas e gols;
+Testes em `test/bolao-b2.test.ts` (16 testes: cliente — header,
+erros, teto diário, header de rate-limit, sem chave
+(`ApiFootballNotConfigured`); parsing — rodadas e gols;
 check-coverage com fake — ok e sem liga; migration 013 2x; sync com
 fake — preenchimento completo, idempotência, force, liga errada
 recusada, teto esgotado; HTTP — 503/401/202/409/status e erro
