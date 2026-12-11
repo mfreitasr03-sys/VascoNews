@@ -2266,3 +2266,46 @@ sem PR a cada contratação:
   (aliases `/api/admin/mercado/...`). Sem token: 401; sem
   `INGEST_TOKEN` no ambiente: 503; combinação status × direção
   inválida: 400 e nada grava.
+
+## Suíte de testes determinística (2026-12-11)
+
+Pedido do Marlon ("corrigir os erros e paralelo"): a suíte completa do
+backend oscilava sob carga e tinha erros recorrentes que sujavam toda
+auditoria. Causas e correções (só `test/` + `vitest.config.ts`, nenhum
+comportamento de produto mudou):
+
+- **Timeouts sob carga** (hooks do bolão/takedowns, subprocesso de seed
+  do categories-items): os padrões do vitest (teste 5 s, hook 10 s,
+  workers = nº de CPUs) não combinam com suíte de integração em banco
+  compartilhado numa VM pequena — os testes já têm laços de espera
+  legítimos de até 30 s. Config: `testTimeout`/`hookTimeout` de 60 s e
+  `maxForks: 2` (a suíte continua paralela; menos contenção de
+  CPU/locks e de estado global, ex.: edição 'open' única do bolão).
+- **`youtube-feeds-live`**: 403 do YouTube (bloqueio anti-bot para IP
+  de datacenter) derrubava a suíte. Agora 403 é indisponibilidade com
+  skip explícito, como 429/5xx; 404/feed vazio/parse continuam
+  falhando, e o parsing segue coberto por fixture
+  (`test/youtube-rss.test.ts`).
+- **Banco virgem**: `ai-cache` exigia artigo pré-existente e
+  takedowns/feed-needs-review/fulltext/needs-review exigiam fontes do
+  seed. Todos criam fixture própria (fonte/artigo) e apagam no fim —
+  a suíte passa em banco só-migrate, sem semear artigo à mão.
+- **Colisão de e-mails do bolão**: b1/b3/b3-parte2 usavam os mesmos
+  `usuario-a/b/c@exemplo.local` em paralelo (`users.email` é UNIQUE →
+  409 intermitente). E-mails agora são por arquivo e há pré-limpeza
+  por e-mail (resto de rodada interrompida) em b0/b1/b3/b3-parte2,
+  como b4/b5 já faziam.
+- **Skip silencioso**: `test/global-setup.ts` — `DATABASE_URL`
+  definida mas banco inacessível falha claro e imediato (nada de
+  verde falso); sem `DATABASE_URL`, aviso grande no relatório e os
+  testes de DB pulam de propósito.
+- **Corrida no status do sync do bolão** (bug real de produto, achado
+  pela suíte): `GET /bolao/admin/sync/status` consultava o banco
+  antes de ler `running`/`last_run` da memória; rodada terminando no
+  meio devolvia "terminou" com contagem defasada. Snapshot da memória
+  agora vem primeiro (`src/server.ts`).
+- **Deadlock na apuração do bolão** (bug real de produto, achado pela
+  suíte): `scoreBolaoMatch` abortava com `deadlock detected` sob
+  concorrência, sem retry. Agora repete até 3× em 40P01/40001 — a
+  transação abortada sofreu rollback inteiro, repetir é idempotente
+  (`src/bolao/score.ts`).

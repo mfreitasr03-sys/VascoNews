@@ -70,6 +70,7 @@ describe.skipIf(!dbAvailable)('retirada imediata (Postgres real + HTTP)', () => 
   let takedownB1Id: string;
   let takedownV1Id: string;
   let source1Slug: string;
+  let sourceIds: string[] = [];
 
   const stamp = Date.now();
   const urlA1 = `https://exemplo.com/takedown-a1-${stamp}`;
@@ -157,11 +158,24 @@ describe.skipIf(!dbAvailable)('retirada imediata (Postgres real + HTTP)', () => 
     app = serverApp;
     await app.ready();
 
-    const { rows: srcs } = await pool.query<{ id: string; slug: string }>(
-      'SELECT id, slug FROM sources ORDER BY slug LIMIT 2',
-    );
-    if (srcs.length < 2) throw new Error('banco com menos de 2 fontes para o teste');
-    const [s1, s2] = srcs;
+    // Fontes PRÓPRIAS do teste (não depende do seed: banco virgem
+    // migrate+seed tem fontes, migrate-only não tem nenhuma — a
+    // versão anterior exigia ">= 2 fontes no banco" e quebrava no
+    // banco recém-migrado).
+    const mkSource = async (n: number) => {
+      const slug = `teste-takedown-${n}-${stamp}`;
+      const { rows } = await pool.query<{ id: string; slug: string }>(
+        `INSERT INTO sources (slug, name, type, feed_url, site_url, active)
+         VALUES ($1, $2, 'rss', 'https://exemplo-teste.invalid/feed/',
+                 'https://exemplo-teste.invalid/', false)
+         RETURNING id, slug`,
+        [slug, `Fonte de teste takedown ${n}`],
+      );
+      return rows[0];
+    };
+    const s1 = await mkSource(1);
+    const s2 = await mkSource(2);
+    sourceIds = [s1.id, s2.id];
     source1Slug = s1.slug;
     const now = new Date();
     articleA1 = await insertArticle(s1.id, urlA1, 'Vasco vence o clássico e assume a liderança', now);
@@ -217,6 +231,9 @@ describe.skipIf(!dbAvailable)('retirada imediata (Postgres real + HTTP)', () => 
     await pool.query('DELETE FROM videos WHERE id = $1', [videoV1]);
     await pool.query('DELETE FROM clusters WHERE id = ANY($1::uuid[])', [[clusterA, clusterB]]);
     await pool.query("DELETE FROM content_takedowns WHERE requested_by LIKE 'teste-takedowns%'");
+    if (sourceIds.length > 0) {
+      await pool.query('DELETE FROM sources WHERE id = ANY($1::uuid[])', [sourceIds]);
+    }
     await pool.end();
   });
 

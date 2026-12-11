@@ -113,6 +113,19 @@ describe.skipIf(!dbAvailable)('bolão B0 — fundação de dados (Postgres real)
   beforeAll(async () => {
     pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
     await applyMigrations(pool);
+    // Resto de rodada interrompida: e-mails fixos deste arquivo —
+    // sem a pré-limpeza, o INSERT abaixo bate no UNIQUE de
+    // users.email na rodada seguinte.
+    await pool.query('DELETE FROM bolao_editions WHERE name = $1 AND season = $2', [
+      EDITION_NAME,
+      EDITION_SEASON,
+    ]);
+    await pool.query(
+      `DELETE FROM users WHERE email IN ($1,
+        'bolao-b0-teste-neg@exemplo.local', 'bolao-b0-teste-2@exemplo.local',
+        'bolao-b0-teste-3@exemplo.local', 'bolao-b0-teste-4@exemplo.local')`,
+      [TEST_EMAIL],
+    );
     // Massa base compartilhada: edição + jogo + jogadores + usuário.
     // Nomes únicos de teste para não colidir com outros arquivos que
     // rodam em paralelo no mesmo banco.

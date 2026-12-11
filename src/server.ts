@@ -2132,12 +2132,23 @@ async function handleBolaoSyncStatus(request: FastifyRequest, reply: FastifyRepl
   if (editionId && !UUID_RE.test(editionId)) {
     return reply.code(400).send({ error: 'edition_id deve ser um UUID valido' });
   }
+  // Snapshot do estado em memória ANTES da consulta ao banco: se a
+  // rodada terminar entre a consulta e a montagem da resposta, o
+  // status devolveria running=null + last_run concluído com a
+  // contagem do MEIO da rodada (sync_status defasado). Lendo a
+  // memória primeiro, "terminou" (running null + last_run) implica
+  // contagem posterior ao fim da rodada; no pior caso a resposta
+  // mostra running com a contagem já completa, e o próximo poll
+  // assenta. (Corrida real, exposta pelo teste (o) do bolao-b2 na
+  // suíte completa em paralelo, 2026-12-11.)
+  const running = currentBolaoSync
+    ? { run_id: currentBolaoSync.runId, started_at: currentBolaoSync.startedAt }
+    : null;
+  const lastRun = lastBolaoSync;
   const syncStatus = await getBolaoSyncStatus(pool, { editionId });
   return {
-    running: currentBolaoSync
-      ? { run_id: currentBolaoSync.runId, started_at: currentBolaoSync.startedAt }
-      : null,
-    last_run: lastBolaoSync,
+    running,
+    last_run: lastRun,
     sync_status: syncStatus,
     // Uso da FERJ no dia (a fonte atual, B2.1). O uso da API-Football
     // continua sendo devolvido (fica em 0 — o sync não a chama mais).

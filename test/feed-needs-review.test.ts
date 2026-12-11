@@ -50,6 +50,7 @@ describe.skipIf(!dbAvailable)('GET /feed sem needs_review (Postgres real + HTTP)
   let articleB1: string;
   let source1Slug: string;
   let source2Slug: string;
+  let sourceIds: string[] = [];
 
   async function insertArticle(
     sourceId: string,
@@ -98,14 +99,26 @@ describe.skipIf(!dbAvailable)('GET /feed sem needs_review (Postgres real + HTTP)
     app = serverApp;
     await app.ready();
 
-    const { rows: srcs } = await pool.query<{ id: string; slug: string }>(
-      'SELECT id, slug FROM sources ORDER BY slug LIMIT 2',
-    );
-    if (srcs.length < 2) throw new Error('banco com menos de 2 fontes para o teste');
-    const [s1, s2] = srcs;
+    // Fontes PRÓPRIAS do teste (não depende do seed: banco virgem
+    // migrate-only não tem fontes — a versão anterior exigia
+    // ">= 2 fontes no banco").
+    const stamp = Date.now();
+    const mkSource = async (n: number) => {
+      const slug = `teste-feed-nr-${n}-${stamp}`;
+      const { rows } = await pool.query<{ id: string; slug: string }>(
+        `INSERT INTO sources (slug, name, type, feed_url, site_url, active)
+         VALUES ($1, $2, 'rss', 'https://exemplo-teste.invalid/feed/',
+                 'https://exemplo-teste.invalid/', false)
+         RETURNING id, slug`,
+        [slug, `Fonte de teste feed-nr ${n}`],
+      );
+      return rows[0];
+    };
+    const s1 = await mkSource(1);
+    const s2 = await mkSource(2);
+    sourceIds = [s1.id, s2.id];
     source1Slug = s1.slug;
     source2Slug = s2.slug;
-    const stamp = Date.now();
     const now = new Date();
     articleA1 = await insertArticle(
       s1.id,
@@ -152,13 +165,30 @@ describe.skipIf(!dbAvailable)('GET /feed sem needs_review (Postgres real + HTTP)
       [articleA1, articleA2, articleB1],
     ]);
     await pool.query('DELETE FROM clusters WHERE id = ANY($1::uuid[])', [[clusterA, clusterB]]);
+    if (sourceIds.length > 0) {
+      await pool.query('DELETE FROM sources WHERE id = ANY($1::uuid[])', [sourceIds]);
+    }
     await pool.end();
   });
 
+  // Varre o feed seguindo os cursores (até 5 páginas): outros
+  // arquivos inserem artigos em paralelo no mesmo banco, então o
+  // cluster pode não estar na primeira página (limit máximo 100).
+  // Presença E ausência só valem após varrer as páginas — mesmo
+  // padrão já usado em takedowns.test.ts.
   async function getFeed(): Promise<Array<Record<string, any>>> {
-    const res = await app.inject({ method: 'GET', url: '/feed?limit=100' });
-    expect(res.statusCode).toBe(200);
-    return res.json().clusters as Array<Record<string, any>>;
+    const all: Array<Record<string, any>> = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 5; page++) {
+      const url = cursor ? `/feed?limit=100&cursor=${encodeURIComponent(cursor)}` : '/feed?limit=100';
+      const res = await app.inject({ method: 'GET', url });
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as Record<string, any>;
+      all.push(...(body.clusters as Array<Record<string, any>>));
+      cursor = body.next_cursor as string | null;
+      if (!cursor) break;
+    }
+    return all;
   }
 
   it('cluster com membro >= 50 aparece, mas sem o membro needs_review', async () => {

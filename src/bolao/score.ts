@@ -179,6 +179,36 @@ export async function scoreBolaoMatch(
   now: Date = new Date(),
   options: { force?: boolean } = {},
 ): Promise<BolaoScoreMatchSummary> {
+  // Retry de deadlock (40P01) / falha de serialização (40001): a
+  // transação de apuração trava a linha do jogo e insere em
+  // bolao_scoring/bolao_points_history (FKs para users/editions/
+  // predictions); outra transação concorrente (sync corrigindo
+  // resultado, limpeza, outra apuração) pode fechar um ciclo de
+  // locks e o Postgres aborta uma das duas. A transação abortada
+  // sofreu ROLLBACK inteiro, então repetir é seguro e idempotente.
+  // Observado na suíte completa em paralelo (2026-12-11, teste (d)
+  // do bolao-b4-followup); em produção a apuração roda no sync, onde
+  // um deadlock sem retry perderia a rodada.
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await scoreBolaoMatchOnce(pool, matchId, now, options);
+    } catch (err) {
+      const code = (err as { code?: unknown } | null | undefined)?.code;
+      if (code !== '40P01' && code !== '40001') throw err;
+      lastErr = err;
+      await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)));
+    }
+  }
+  throw lastErr;
+}
+
+async function scoreBolaoMatchOnce(
+  pool: pg.Pool,
+  matchId: string,
+  now: Date,
+  options: { force?: boolean },
+): Promise<BolaoScoreMatchSummary> {
   if (!UUID_RE.test(matchId)) {
     throw new Error('match_id invalido (UUID esperado)');
   }
