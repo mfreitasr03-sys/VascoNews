@@ -116,7 +116,7 @@ export function InstallApp({ variant }: { variant: 'banner' | 'settings' }) {
   const iosSteps = ios && showIosSteps ? (
     <p className="page-note">
       No Safari, toque em <strong>Compartilhar</strong> e depois em{' '}
-      <strong>Adicionar à Tela de Início</strong>. O ícone do Vasco News
+      <strong>Adicionar à Tela de Início</strong>. O ícone do Vasco365
       entra na sua tela inicial — e as notificações passam a funcionar.
     </p>
   ) : null;
@@ -133,7 +133,7 @@ export function InstallApp({ variant }: { variant: 'banner' | 'settings' }) {
   return (
     <section className="install-banner" aria-label="Instalar o aplicativo">
       <div className="install-banner-text">
-        <strong>Instale o Vasco News no seu celular</strong>
+        <strong>Instale o Vasco365 no seu celular</strong>
         <span>
           Ícone na tela inicial, abre igual a aplicativo — e libera as
           notificações de mercado da bola e pré-jogo.

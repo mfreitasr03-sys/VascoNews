@@ -1,16 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Vasco News">
-  <title>Vasco News</title>
-  <!-- Ícone do app (Etapa 3.6c): faixa branca subindo com VN em vermelho. Letras em paths (sem dependência de fonte) — funciona como favicon e ícone do manifest. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Vasco365">
+  <title>Vasco365</title>
+  <!-- Ícone do app Vasco365: faixa branca subindo com V365 em vermelho. Letras e números em paths (sem dependência de fonte) — funciona como favicon e ícone do manifest. -->
   <defs>
     <path id="l-v" d="M0 0H30L65 140H35Z M70 0H100L65 140H35Z"/>
-    <path id="l-n" d="M8 0H38V140H8Z M8 0H38L92 140H62Z M62 0H92V140H62Z"/>
+    <path id="l-3" d="M8 0H92V30H8Z M62 0H92V140H62Z M8 55H92V85H8Z M8 110H92V140H8Z"/>
+    <path id="l-6" d="M8 0H92V30H8Z M8 0H38V140H8Z M8 55H92V85H8Z M62 55H92V140H62Z M8 110H92V140H8Z"/>
+    <path id="l-5" d="M8 0H92V30H8Z M8 0H38V85H8Z M8 55H92V85H8Z M62 55H92V140H62Z M8 110H92V140H8Z"/>
   </defs>
   <rect width="512" height="512" rx="96" fill="#0b0b0c"/>
   <g transform="translate(256 256) rotate(-16)">
     <rect x="-310" y="-100" width="620" height="200" fill="#ffffff"/>
-    <g transform="translate(-127 -84) scale(1.2)" fill="#E30613">
+    <g transform="translate(-207 -67) scale(0.95)" fill="#E30613">
       <use href="#l-v"/>
-      <use href="#l-n" x="112"/>
+      <use href="#l-3" x="112"/>
+      <use href="#l-6" x="224"/>
+      <use href="#l-5" x="336"/>
     </g>
   </g>
 </svg>

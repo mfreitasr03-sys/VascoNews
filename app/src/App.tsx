@@ -121,7 +121,7 @@ export function App() {
         <div className="brand">
           <img className="brand-mark-img" src="/icon.svg" alt="" aria-hidden="true" />
           <div>
-            <h1 className="brand-name">Vasco News</h1>
+            <h1 className="brand-name">Vasco365</h1>
             <p className="brand-sub">Portal independente · não oficial</p>
           </div>
         </div>

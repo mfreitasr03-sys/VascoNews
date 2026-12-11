@@ -45,11 +45,11 @@ function SponsorAd({ sponsor }: { sponsor: Sponsor }) {
 function HeroFallback() {
   return (
     <section className="hero" aria-label="Últimas do Gigante">
-      <img className="hero-logo" src="/logo.svg" alt="Vasco News — Portal independente" />
+      <img className="hero-logo" src="/logo.svg" alt="Vasco365 — Portal independente" />
       <h1 className="hero-title">
         Últimas do <span className="hero-accent">Gigante</span>
       </h1>
-      <p className="hero-sub">Portal independente · não oficial</p>
+      <p className="hero-sub">365 dias ligado no Vascão · Portal independente · não oficial</p>
     </section>
   );
 }

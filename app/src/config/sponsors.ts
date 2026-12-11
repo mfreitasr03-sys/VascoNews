@@ -1,4 +1,4 @@
-// Patrocinadores do Vasco News (3.6d).
+// Patrocinadores do Vasco365 (3.6d).
 // O hero do feed é o espaço de patrocínio do app: o patrocinador ativo
 // aparece no topo do feed; trocar de anunciante é só editar esta lista,
 // sem mexer em componente nenhum. Sem pop-up, sem vídeo automático e sem
