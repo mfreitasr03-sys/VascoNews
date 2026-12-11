@@ -7,7 +7,8 @@
     "jsdom": "^31.0.1",
     "node-cron": "^3.0.3",
     "pg": "^8.13.1",
-    "rss-parser": "^3.13.0"
+    "rss-parser": "^3.13.0",
+    "web-push": "^3.6.7"
   },
   "description": "Agregador independente (nao oficial) de noticias, videos e redes sobre o Vasco da Gama.",
   "devDependencies": {
@@ -15,6 +16,7 @@
     "@types/node": "^22.10.0",
     "@types/node-cron": "^3.0.11",
     "@types/pg": "^8.11.10",
+    "@types/web-push": "^3.6.4",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"

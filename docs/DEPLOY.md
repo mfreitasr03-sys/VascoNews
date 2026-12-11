@@ -84,6 +84,14 @@ Backend (API e worker) — ver `.env.example`:
   `BOLAO_FERJ_TIMEOUT_MS` (padrão 20000).
 - `DATA_RETENTION_DAYS=30` (opcional; retenção de artigos antigos — ver
   seção abaixo)
+- Web Push (opcional; sem as chaves, notificações desligadas de forma
+  graciosa e endpoints de assinatura com 503 — ver `docs/DECISOES.md`):
+  `VAPID_PUBLIC_KEY` + `VAPID_PRIVATE_KEY` (par gerado uma vez, ex.:
+  `npx web-push generate-vapid-keys`; a privada só no provedor, nunca
+  no repo/chat/PR) e `VAPID_SUBJECT` (`mailto:` ou URL https: de
+  contato). Opcionais: `PUSH_APP_URL` (base dos links, padrão
+  `https://vasnoticias.vercel.app`), `PUSH_MAX_PER_HOUR=3` (teto por
+  aparelho), `PUSH_MAX_PER_RUN=3` (teto por rodada).
 
 ## Ingestão sem worker — POST /ingest (Etapa 3.5)
 

@@ -55,6 +55,14 @@ import { syncBolaoFerj } from './bolao/sync-ferj.js';
 import { getFerjUsage } from './bolao/ferj.js';
 import { getApiFootballUsage } from './bolao/api-football.js';
 import { openBolaoEdition, closeBolaoEdition } from './bolao/editions.js';
+import {
+  deletePushSubscription,
+  dispatchPushNotifications,
+  loadPushConfig,
+  upsertPushSubscription,
+  validatePushSubscription,
+  type PushDispatchStats,
+} from './push.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 
 export const DISCLAIMER =
@@ -90,7 +98,7 @@ app.addHook('onSend', async (_request, reply, payload) => {
 // token (o `*` não o expõe: o token vai no header e é validado no handler).
 app.addHook('onRequest', async (request, reply) => {
   reply.header('Access-Control-Allow-Origin', '*');
-  reply.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  reply.header('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   reply.header('Access-Control-Allow-Headers', 'Accept, Content-Type, Authorization, X-Ingest-Token');
   if (request.method === 'OPTIONS') {
     reply.code(204).send();
@@ -261,6 +269,61 @@ app.get('/health', async () => {
 });
 
 // ---------------------------------------------------------------------------
+// Web Push — assinaturas anônimas por aparelho (migration 017,
+// src/push.ts). Contrato com o front (etapa seguinte, outro chat):
+//   GET    /push/vapid-public-key  -> { public_key } | 503 sem VAPID
+//   POST   /push/subscriptions     -> PushSubscriptionJSON do
+//          navegador { endpoint, keys: { p256dh, auth } } (+
+//          user_agent opcional); 201 criado / 200 atualizado
+//   DELETE /push/subscriptions     -> { endpoint }; 200 { ok, removed }
+// Aliases /api/... como nas demais rotas. Sem VAPID configurado no
+// ambiente, os três respondem 503 — o front nem oferece o botão.
+// A chave PRIVADA nunca sai do ambiente; só a pública é exposta.
+// ---------------------------------------------------------------------------
+
+function pushNotConfigured(reply: FastifyReply) {
+  return reply
+    .code(503)
+    .send({ error: 'notificacoes nao configuradas (VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY ausentes)' });
+}
+
+async function handlePushPublicKey(_request: FastifyRequest, reply: FastifyReply) {
+  const { vapid } = loadPushConfig();
+  if (!vapid) return pushNotConfigured(reply);
+  return { public_key: vapid.publicKey };
+}
+
+async function handlePushSubscribe(request: FastifyRequest, reply: FastifyReply) {
+  const { vapid } = loadPushConfig();
+  if (!vapid) return pushNotConfigured(reply);
+  const parsed = validatePushSubscription(request.body);
+  if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
+  const userAgent = request.headers['user-agent'];
+  const { id, created } = await upsertPushSubscription(pool, {
+    ...parsed.value,
+    userAgent: parsed.value.userAgent ?? (typeof userAgent === 'string' ? userAgent.slice(0, 512) : null),
+  });
+  return reply.code(created ? 201 : 200).send({ ok: true, id, created });
+}
+
+async function handlePushUnsubscribe(request: FastifyRequest, reply: FastifyReply) {
+  const { vapid } = loadPushConfig();
+  if (!vapid) return pushNotConfigured(reply);
+  const body = (request.body ?? {}) as Record<string, unknown>;
+  const endpoint = typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
+  if (!endpoint) return reply.code(400).send({ error: 'endpoint invalido' });
+  const removed = await deletePushSubscription(pool, endpoint);
+  return { ok: true, removed };
+}
+
+app.get('/push/vapid-public-key', handlePushPublicKey);
+app.get('/api/push/vapid-public-key', handlePushPublicKey);
+app.post('/push/subscriptions', handlePushSubscribe);
+app.post('/api/push/subscriptions', handlePushSubscribe);
+app.delete('/push/subscriptions', handlePushUnsubscribe);
+app.delete('/api/push/subscriptions', handlePushUnsubscribe);
+
+// ---------------------------------------------------------------------------
 // Etapa 3.5 — POST /ingest (alias /api/ingest): dispara uma rodada de
 // ingestão (a mesma de `npm run ingest:once` / src/ingest/run.ts).
 //
@@ -332,6 +395,7 @@ interface IngestRunRecord {
     videos?: Awaited<ReturnType<typeof classifyUnscoredVideos>>;
     enrichment?: Awaited<ReturnType<typeof enrichUnenrichedVideos>>;
     fulltext?: FullTextStats;
+    push?: PushDispatchStats | { error: string };
   } | { error: string };
   error?: string;
 }
@@ -385,6 +449,20 @@ async function runIngestInBackground(
     // ZERO chamadas). Best-effort, como a classificação de artigos:
     // cada fase tem seu try/catch e nunca derruba a rodada.
     if (classification && !('error' in classification)) {
+      // Web Push (prioridade do Marlon: mercado da bola, depois
+      // pré-jogo): dispara logo depois da classificação — só então
+      // categoria principal e relevância existem. Best-effort, como
+      // as fases abaixo: sem VAPID no ambiente fica desligado com
+      // log claro (src/push.ts); falha nunca derruba a rodada.
+      try {
+        classification.push = await dispatchPushNotifications(pool, {
+          feedCutoff: intelConfig.relevance.feed_cutoff,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        app.log.error({ err, msg: 'ingest_push_error', run_id: runId });
+        classification.push = { error: msg };
+      }
       try {
         classification.videos = await classifyUnscoredVideos(pool);
       } catch (err) {
