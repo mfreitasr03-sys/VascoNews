@@ -165,3 +165,32 @@ export async function checkHealth(): Promise<{
 }> {
   return fetchJson('/health');
 }
+
+// Notificações Web Push (backend PR #48): assinatura anônima por
+// aparelho, sem cadastro. Enquanto as chaves VAPID não estiverem no
+// servidor, os endpoints respondem 503 — o front trata graciosamente
+// (ver lib/push.ts). O disparo é do backend, pós-classificação, só
+// mercado da bola e pré-jogo, com teto de 3 avisos/hora por aparelho.
+export function fetchVapidPublicKey(): Promise<{ public_key: string }> {
+  return fetchJson<{ public_key: string }>('/push/vapid-public-key');
+}
+
+export function postPushSubscription(
+  subscription: PushSubscriptionJSON & { user_agent?: string },
+): Promise<unknown> {
+  return fetchJson('/push/subscriptions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(subscription),
+  });
+}
+
+export function deletePushSubscription(
+  endpoint: string,
+): Promise<{ ok: boolean; removed: number }> {
+  return fetchJson<{ ok: boolean; removed: number }>('/push/subscriptions', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ endpoint }),
+  });
+}

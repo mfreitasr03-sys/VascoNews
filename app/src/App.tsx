@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { ClusterCard, PublicArticle } from './types';
+import { fetchArticle } from './api';
 import { loadFavorites, loadTheme, saveTheme, toggleFavorite, type Theme } from './lib/storage';
 import { FeedPage } from './pages/FeedPage';
 import { VideosPage } from './pages/VideosPage';
@@ -72,6 +73,44 @@ export function App() {
   const openArticle = useCallback((article: PublicArticle) => {
     setSelectedArticle(article);
     window.scrollTo(0, 0);
+  }, []);
+
+  // Deep link da notificação push (?artigo=<id>): o app não tem rota de
+  // detalhe, então a abertura lê o parâmetro e abre a matéria. Com o app
+  // já aberto, o service worker manda a URL por postMessage
+  // (public/push-handler.js) e a matéria abre sem recarregar.
+  useEffect(() => {
+    const openFromUrl = (url: string) => {
+      let id: string | null = null;
+      try {
+        id = new URL(url, window.location.origin).searchParams.get('artigo');
+      } catch {
+        return;
+      }
+      if (!id) return;
+      fetchArticle(id)
+        .then((article) => {
+          setSelected(null);
+          setSelectedArticle(article);
+          window.scrollTo(0, 0);
+          // Limpa o parâmetro: atualizar a página não reabre a matéria.
+          window.history.replaceState(null, '', window.location.pathname);
+        })
+        .catch(() => {
+          // Matéria removida ou API fora: fica no feed, sem erro na tela.
+        });
+    };
+    openFromUrl(window.location.href);
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; url?: string } | null;
+      if (data?.type === 'vasco-open-url' && typeof data.url === 'string') {
+        openFromUrl(data.url);
+      }
+    };
+    navigator.serviceWorker?.addEventListener('message', onMessage);
+    return () => {
+      navigator.serviceWorker?.removeEventListener('message', onMessage);
+    };
   }, []);
 
   // Etapa 3.8e: a troca de tema saiu do cabeçalho — vive na aba Config
