@@ -98,7 +98,19 @@ export function extractArticleText(
     return null;
   }
   if (!parsed?.textContent) return null;
-  const text = parsed.textContent.replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n\n').trim();
+  // Resíduo do embed oficial do X: o Readability devolve só texto e
+  // o blockquote.twitter-tweet vira lixo no meio da matéria
+  // ('https://x.com/<handle>/status/<id>/video/1">pic.twitter.com/<x>'
+  // — observado em produção em 2026-12-11, artigo e5d965ac). O vídeo
+  // em si volta pela referência x_post (migration 016); aqui só se
+  // remove o resíduo para o texto exibido ficar limpo.
+  const cleaned = parsed.textContent
+    .replace(
+      /https?:\/\/(?:www\.)?(?:x|twitter)\.com\/[A-Za-z0-9_]{1,15}\/status\/\d+\/(?:video|photo)\/\d+">pic\.twitter\.com\/[A-Za-z0-9]+/gi,
+      ' ',
+    )
+    .replace(/\bpic\.twitter\.com\/[A-Za-z0-9]+/gi, ' ');
+  const text = cleaned.replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n\n').trim();
   if (text.length < FULLTEXT_MIN_CHARS) return null;
   return { text, byline: parsed.byline?.trim() ? parsed.byline.trim() : null };
 }

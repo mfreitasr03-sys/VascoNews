@@ -213,8 +213,8 @@ export async function storeArticle(
       `INSERT INTO articles
          (source_id, external_id, url, url_hash, title, excerpt,
           image_url, published_at, lang, title_norm, raw, original_author,
-          primary_source, primary_source_raw)
-       SELECT $1,$2,$3,$4::text,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13,$14
+          primary_source, primary_source_raw, x_post_url, x_has_video)
+       SELECT $1,$2,$3,$4::text,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13,$14,$15,$16
         WHERE NOT EXISTS (
           SELECT 1 FROM content_takedowns t
            WHERE t.content_kind = 'article' AND t.content_ref = $4::text AND t.status = 'active'
@@ -240,6 +240,10 @@ export async function storeArticle(
         // original + marcador "Fonte:" completo. NULL nas demais fontes.
         article.primarySource ?? null,
         article.primarySourceRaw ?? null,
+        // Post original do X (só fonte primária "x", migration 016):
+        // referência para o embed oficial — nunca o vídeo hospedado.
+        article.xPostUrl ?? null,
+        article.xHasVideo ?? false,
       ],
     );
   } catch (err) {

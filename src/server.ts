@@ -119,6 +119,10 @@ interface ArticleRow {
   // "Fonte:" completo. Opcionais: mocks antigos não os trazem.
   primary_source?: string | null;
   primary_source_raw?: string | null;
+  // Post original do X (migration 016, só fonte primária "x"): URL
+  // canônica + tem vídeo. Opcionais: mocks antigos não os trazem.
+  x_post_url?: string | null;
+  x_has_video?: boolean | null;
 }
 
 /**
@@ -156,6 +160,15 @@ export function toPublicArticle(row: ArticleRow) {
     ...(row.primary_source
       ? { primary_source: displayPrimarySource(row.primary_source) ?? row.primary_source }
       : {}),
+    // Post original do X (só fonte primária "x", migration 016):
+    // referência para o front exibir pelo EMBED OFICIAL do X
+    // (blockquote.twitter-tweet + widgets.js) — inclusive o vídeo
+    // quando has_video = true. Nunca baixamos nem hospedamos o
+    // vídeo; o player é do X. Artigos sem post referenciado não
+    // trazem a chave.
+    ...(row.x_post_url
+      ? { x_post: { url: row.x_post_url, has_video: row.x_has_video ?? false } }
+      : {}),
     // Texto completo SÓ para o artigo republicado integralmente
     // (republicado_integral = true, com base registrada): nos demais
     // a chave nem aparece na resposta — a API nunca vaza um
@@ -177,7 +190,7 @@ const ARTICLE_SELECT = `
          s.slug AS source_slug, s.name AS source_name,
          c.slug AS category_slug, c.name AS category_name,
          a.full_text, a.original_author, a.republication_basis, a.republicado_integral,
-         a.primary_source, a.primary_source_raw
+         a.primary_source, a.primary_source_raw, a.x_post_url, a.x_has_video
     FROM articles a
     JOIN sources s ON s.id = a.source_id
     LEFT JOIN LATERAL (
@@ -198,7 +211,7 @@ const ARTICLE_SELECT_WITH_SCORE = `
          s.slug AS source_slug, s.name AS source_name,
          c.slug AS category_slug, c.name AS category_name,
          a.full_text, a.original_author, a.republication_basis, a.republicado_integral,
-         a.primary_source, a.primary_source_raw,
+         a.primary_source, a.primary_source_raw, a.x_post_url, a.x_has_video,
          COALESCE(sc.relevance_score, 0) AS relevance_score,
          COALESCE(sc.needs_review, false) AS needs_review
     FROM articles a
@@ -1039,6 +1052,9 @@ async function listFeed(request: FastifyRequest, reply: FastifyReply) {
         ...(m.primary_source
           ? { primary_source: displayPrimarySource(m.primary_source) ?? m.primary_source }
           : {}),
+        ...(m.x_post_url
+          ? { x_post: { url: m.x_post_url, has_video: m.x_has_video ?? false } }
+          : {}),
       })),
     });
   }
@@ -1097,6 +1113,9 @@ async function getCluster(request: FastifyRequest, reply: FastifyReply) {
       source: displaySourceOf(m),
       ...(m.primary_source
         ? { primary_source: displayPrimarySource(m.primary_source) ?? m.primary_source }
+        : {}),
+      ...(m.x_post_url
+        ? { x_post: { url: m.x_post_url, has_video: m.x_has_video ?? false } }
         : {}),
       category: m.category_slug ? { slug: m.category_slug, name: m.category_name } : null,
     })),

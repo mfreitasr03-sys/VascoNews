@@ -24,6 +24,14 @@ export interface NormalizedArticle {
   // Gravados em articles.primary_source / primary_source_raw.
   primarySource?: string | null;
   primarySourceRaw?: string | null;
+  // Referência ao post original do X (só quando a fonte primária é
+  // "x", migration 016 — ver src/ingest/x-post.ts): URL canônica do
+  // post e se ele tem vídeo. NULL/false nas demais fontes e quando
+  // o corpo do item não traz link de status. Gravados em
+  // articles.x_post_url / x_has_video. Nunca baixamos nem hospedamos
+  // o vídeo — o front exibe pelo embed oficial do X.
+  xPostUrl?: string | null;
+  xHasVideo?: boolean;
   raw: Record<string, unknown>;
 }
 
@@ -126,6 +134,8 @@ export function normalizeRssItem(
     author,
     primarySource: null,
     primarySourceRaw: null,
+    xPostUrl: null,
+    xHasVideo: false,
     raw: item as unknown as Record<string, unknown>,
   };
 }
