@@ -10,6 +10,7 @@ import { categoryLabel } from '../types';
 import { formatFullDate, formatRelative } from '../lib/format';
 import { SkeletonList } from './Skeleton';
 import { ArticleFullText } from './ArticleFullText';
+import { XEmbed } from './XEmbed';
 
 // Detalhe do cluster: resumo + todos os artigos (fontes) do mesmo fato.
 // Cada artigo tem, quando houver texto completo (Etapa 3.8), o botão
@@ -52,6 +53,7 @@ export function ClusterDetail({
     published_at: a.published_at,
     source: a.source,
     excerpt: 'excerpt' in a ? a.excerpt : null,
+    x_post: a.x_post ?? null,
     relevance:
       'relevance_score' in a && typeof a.relevance_score === 'number'
         ? a.relevance_score
@@ -94,6 +96,7 @@ export function ClusterDetail({
               {a.source.name} · {formatFullDate(a.published_at)}
               {a.relevance !== null ? ` · Relevância ${a.relevance}` : ''}
             </p>
+            {a.x_post ? <XEmbed xPost={a.x_post} /> : null}
             <ArticleFullText
               articleId={a.id}
               sourceName={a.source.name}

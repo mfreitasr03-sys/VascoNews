@@ -40,3 +40,13 @@
   font-size: 13.5px;
   color: var(--muted);
 }
+
+/* Embed oficial do X (fonte primária X): o player substitui o
+   blockquote; sem o widgets.js, fica o link de fallback. */
+.x-embed {
+  margin: 0 0 12px;
+}
+
+.x-embed .twitter-tweet {
+  margin: 0;
+}
