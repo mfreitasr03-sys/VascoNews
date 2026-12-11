@@ -2141,3 +2141,62 @@ Pendente (front, outro chat): renderizar o embed oficial quando
 `x_post` vier na resposta — em especial `has_video: true`, que é
 o caso do "assista" sem vídeo. Sem isso, o backend entrega a
 referência e o portal continua sem mostrar o player.
+
+## Notificações Web Push — backend (2026-12-11, migration 017)
+
+Autorização de Marlon (2026-12-11 ~10:04 -03), com a prioridade dele:
+"Mercado da bola é a notificação prioritária, informações pré jogos
+também". Esta etapa é só o backend; o botão de ativar e o service
+worker são a etapa seguinte, no front, a partir do contrato abaixo.
+
+**Mapeamento de categorias** (slugs reais de `config/categories.json`):
+mercado da bola = categoria principal `mercado-da-bola` (prioridade
+1). **Não existe categoria "pré-jogo"** — a regra adotada é categoria
+principal `jogo` + sinal de pré-jogo no título/trecho (escalação,
+provável, desfalque, relacionados, arbitragem, ingressos, onde
+assistir, concentração, treino fechado/último treino; lista em
+`PRE_MATCH_SIGNALS`, `src/push.ts`). Pós-jogo (placar, vitória,
+derrota) não notifica: o pedido foi informação ANTES do jogo.
+Categoria secundária não conta — só a principal
+(`article_scores.primary_category`), para não virar spam.
+
+**Quando dispara:** ao fim da rodada de ingestão, depois da
+classificação (só então categoria principal e relevância existem; na
+ingestão o artigo nasce com a categoria default da fonte). Só artigo
+visível no feed notifica (relevância >= `feed_cutoff`, sem
+`needs_review`, sem retirada ativa), coletado há no máximo 2h e
+publicado há no máximo 24h — sem a janela, o primeiro deploy
+notificaria o estoque antigo de uma vez.
+
+**Dedup e teto:** um aviso por cluster (`push_notifications`,
+reivindicado antes do envio) — a mesma notícia de fontes diferentes
+não vira dois avisos. Teto por aparelho: no máximo 3 avisos por hora
+(`PUSH_MAX_PER_HOUR`) e no máximo 3 clusters por rodada
+(`PUSH_MAX_PER_RUN`); a coleta roda a cada 10 min e spam faz a pessoa
+desativar. Sem assinantes, o cluster não é reivindicado (o aviso não
+é queimado). Assinatura morta (404/410 do push service) é removida
+no disparo.
+
+**VAPID por ambiente:** `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`,
+`VAPID_SUBJECT` (ver `.env.example` e `docs/DEPLOY.md`). A privada
+nunca é commitada, logada ou exibida; a pública sai por
+`GET /push/vapid-public-key`. Sem as envs, o disparo fica desligado
+de forma graciosa (log `push_disabled`) e os endpoints de assinatura
+respondem 503 — ingestão e servidor não quebram.
+
+**Contrato para o front:**
+- `GET /push/vapid-public-key` (alias `/api/...`) → `{ public_key }`
+  ou 503 sem VAPID.
+- `POST /push/subscriptions` com o `PushSubscriptionJSON` do
+  navegador (`{ endpoint, expirationTime, keys: { p256dh, auth } }`,
+  `user_agent` opcional) → 201 criado / 200 atualizado; 400 se
+  inválido; 503 sem VAPID.
+- `DELETE /push/subscriptions` com `{ endpoint }` → `{ ok, removed }`.
+- Payload da notificação: `{ title, body, icon, tag, url, data }` —
+  título curto com a categoria ("Vasco News — Mercado da bola" /
+  "Vasco News — Pré-jogo"), corpo com a chamada real do artigo,
+  ícone `https://vasnoticias.vercel.app/icon.svg`, `tag` = id do
+  cluster, `url` = `https://vasnoticias.vercel.app/?artigo=<id>`.
+  O app hoje não tem rota de detalhe (o detalhe é estado interno):
+  o front da etapa seguinte lê `?artigo=<id>` ao abrir e mostra o
+  detalhe daquele artigo; o clique na notificação abre `url`.
