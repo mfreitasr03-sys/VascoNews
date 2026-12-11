@@ -25,6 +25,7 @@
 
 import { stripHtml } from './rss.js';
 import type { NormalizedArticle } from './rss.js';
+import { extractXPost, rawBodyOf } from './x-post.js';
 
 export type FonteVehicle = 'ge' | 'x' | 'lance' | 'uol' | 'gazeta';
 
@@ -192,6 +193,12 @@ export function descriptionTextOf(raw: Record<string, unknown>): string {
  * fontes com `allowed_fonte`). Mutação: nos admitidos, grava
  * primarySource (chave do veículo), primarySourceRaw (marcador
  * completo) e, quando o RSS não trouxe autor, o jornalista do X.
+ * Quando o veículo é o X, extrai também a referência ao post
+ * original (xPostUrl/xHasVideo — src/ingest/x-post.ts, migration
+ * 016): é dela que o front monta o embed oficial, inclusive o
+ * vídeo. Nos demais veículos (GE/Lance/UOL/Gazeta) a referência NÃO
+ * é extraída, mesmo se o corpo citar um link do X — a mídia exibida
+ * é a da fonte primária, e um link citado não é o post da matéria.
  * Devolve os admitidos + quantos foram descartados.
  */
 export function applyFonteFilter(
@@ -209,6 +216,11 @@ export function applyFonteFilter(
     article.primarySource = decision.vehicle;
     article.primarySourceRaw = decision.raw;
     if (!article.author && decision.author) article.author = decision.author;
+    if (decision.vehicle === 'x') {
+      const post = extractXPost(rawBodyOf(article.raw));
+      article.xPostUrl = post?.url ?? null;
+      article.xHasVideo = post?.hasVideo ?? false;
+    }
     kept.push(article);
   }
   return { kept, skippedFonte };

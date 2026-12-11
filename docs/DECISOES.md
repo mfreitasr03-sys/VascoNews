@@ -2092,3 +2092,52 @@ páginas 1 e 2 do `/feed` conferidas em 2026-12-10 (~09:00 -03),
 todos os representantes tinham `full_text` — esperado, porque o
 coletor cobre os visíveis a cada rodada. Nenhuma mudança de
 comportamento neste item, só a investigação.
+
+## Vídeo do X na notícia: referência ao post + embed oficial (2026-12-11, migration 016)
+
+Questão de Marlon (2026-12-11 ~05:02 -03): quando a notícia do X é
+reportada no portal, não vem com o vídeo. Reproduzido em produção
+no mesmo dia: artigo `e5d965ac` ("Vencedora do 'Revela Vasco',
+Maria Fernanda Gondim manda recado para a torcida; assista",
+Netvasco n/398156, Fonte: X oficial do Vasco) — o post original
+tem vídeo (`x.com/VascodaGama/status/2131176432147783788/video/1`),
+mas a API devolvia `image_url: null`, nenhum campo de vídeo/embed,
+e o `full_text` só com o resíduo quebrado do embed
+(`.../video/1">pic.twitter.com/6Yl4r1hZpP`).
+
+Causa-raiz (três pontos, nenhum deles o front): (1) o corpo do
+item RSS do Netvasco traz o embed oficial do X
+(`blockquote.twitter-tweet` com os links do status), mas
+`normalizeRssItem` (`src/ingest/rss.ts`) só extraía título, trecho
+(`stripHtml`), imagem (`<img>`) e autor; (2) o modelo não tinha
+campo de mídia/embed de artigo — `articles` só tinha `image_url` +
+`full_text`; (3) a coleta de texto completo
+(`src/ingest/fulltext.ts`) extrai só texto via Readability: o
+player some e sobra o resíduo.
+
+Correção (backend; exibição é do front, outro chat): guardar só a
+**referência ao post original** — `articles.x_post_url` +
+`x_has_video` (migration 016) — extraída do corpo do item RSS na
+ingestão (`src/ingest/x-post.ts`, via `applyFonteFilter`, só quando
+a fonte primária é "x"; GE/Lance/UOL/Gazeta não extraem, mesmo
+citando link do X). **Nunca baixamos nem hospedamos o vídeo**
+(regra do projeto): o front exibe pelo **embed oficial do X**
+(`blockquote.twitter-tweet` + `widgets.js`; o player é do X,
+servido pelo X). Contrato na API: `x_post: { url, has_video }` no
+artigo público (`toPublicArticle` — vale para `/articles`,
+`/articles/:id`, representante do `/feed` e do `/clusters/:id`) e
+nos membros de cluster do `/feed` e do `/clusters/:id`; sem
+referência, a chave nem aparece. Detecção de vídeo: link
+`/status/<id>/video/<n>` no corpo (foto é `/photo/<n>`; só texto,
+apenas o link do status). Dois posts no corpo: o com vídeo vence;
+sem vídeo, vale o último status (regra do último "Fonte:").
+Backfill na própria migration a partir do `articles.raw` já
+gravado (sem refetch, idempotente, só `primary_source = 'x'` e
+`x_post_url IS NULL`): artigos X antigos ganham a referência no
+deploy. O resíduo do embed também é removido do `full_text` na
+extração (`extractArticleText`).
+
+Pendente (front, outro chat): renderizar o embed oficial quando
+`x_post` vier na resposta — em especial `has_video: true`, que é
+o caso do "assista" sem vídeo. Sem isso, o backend entrega a
+referência e o portal continua sem mostrar o player.
