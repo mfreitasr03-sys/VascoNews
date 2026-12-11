@@ -45,6 +45,7 @@ export function ArticleDetail({
         sourceName={article.source.name}
         publishedAt={article.published_at}
         excerpt={article.excerpt}
+        title={article.title}
       />
     </div>
   );

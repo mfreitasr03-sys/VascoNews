@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { fetchArticle } from '../api';
 import { formatFullDate } from '../lib/format';
+import { ArticleAudio } from './ArticleAudio';
 
 // Matéria completa (Etapa 3.8): no detalhe do cluster, cada artigo pode ser
 // lido na íntegra quando o backend coletou o texto (GET /articles/:id com
@@ -27,11 +28,13 @@ export function ArticleFullText({
   sourceName,
   publishedAt,
   excerpt,
+  title,
 }: {
   articleId: string;
   sourceName: string;
   publishedAt: string | null;
   excerpt: string | null;
+  title?: string;
 }) {
   const [state, setState] = useState<State>({ status: 'idle' });
 
@@ -65,6 +68,7 @@ export function ArticleFullText({
         {state.author ? (
           <p className="article-full-byline">Por {state.author}</p>
         ) : null}
+        <ArticleAudio title={title} text={state.fullText} />
         <div className="article-full-body">
           {splitParagraphs(state.fullText).map((p, i) => (
             // eslint-disable-next-line react/no-array-index-key

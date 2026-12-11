@@ -102,6 +102,7 @@ export function ClusterDetail({
               sourceName={a.source.name}
               publishedAt={a.published_at}
               excerpt={a.excerpt}
+              title={a.title}
             />
           </li>
         ))}
