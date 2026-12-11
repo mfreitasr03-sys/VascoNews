@@ -123,8 +123,7 @@ passo em [`docs/DEPLOY.md`](docs/DEPLOY.md). Antes de qualquer deploy, o
 usuário precisa aprovar a hospedagem e o custo — nenhuma conta foi criada,
 nenhum cartão foi colocado. O que ainda não foi validado: `docker build` /
 `docker compose up` (sem Docker nesta VM), nenhum deploy real, LLM real
-(sem `ANTHROPIC_API_KEY`), Lighthouse contra URL publicada, 4G real e
-celular Samsung real. Preparação registrada em
+(sem `ANTHROPIC_API_KEY`), Lighthouse contra URL publicada, 4G real. Preparação registrada em
 `ETAPA3-5-PREPARACAO.md` (logs da época removidos do repositório na limpeza).
 
 **Backend (Etapa 3.5):** `POST /ingest` (alias `/api/ingest`) dispara uma
