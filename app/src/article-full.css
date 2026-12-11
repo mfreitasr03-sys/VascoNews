@@ -50,3 +50,25 @@
 .x-embed .twitter-tweet {
   margin: 0;
 }
+
+/* Áudio da matéria (Web Speech API): controles de leitura e velocidade
+   acima do texto completo, reusando os botões existentes. */
+.article-audio {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 0 0 12px;
+}
+
+.article-audio-controls,
+.article-audio-rates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.article-audio-rate.active {
+  font-weight: 700;
+  text-decoration: underline;
+}
