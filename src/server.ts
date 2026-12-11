@@ -63,6 +63,14 @@ import {
   validatePushSubscription,
   type PushDispatchStats,
 } from './push.js';
+import {
+  createMovimentacao,
+  listAdminMercado,
+  listPublicMercado,
+  setMovimentacaoActive,
+  updateMovimentacao,
+  validateMercadoInput,
+} from './mercado.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 
 export const DISCLAIMER =
@@ -1482,6 +1490,151 @@ app.post('/admin/takedowns/:id/revoke', async (request, reply) => {
     return reply.code(500).send({ error: 'falha ao revogar retirada' });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Radar do Mercado da Bola (migration 018, src/mercado.ts).
+//
+// Autorização de Marlon (2026-12-11): curadoria MANUAL aprovada por
+// ele — nada de extração automática publicando status de negociação.
+// O front (aba nova no lugar do Favoritos) vem em etapa seguinte,
+// depois que esta PR mergear; o contrato é este:
+//
+//   GET  /mercado (público, alias /api/mercado)
+//        -> { chegando: [...], saindo: [...] } só movimentações
+//           ativas, fechadas (contratado/vendido) primeiro, depois
+//           destaque manual e atualização mais recente. Cada item:
+//           { id, player_name, position, current_club, direction,
+//             status, note, article_id, article_url, photo_url,
+//             sort_order, featured, active, created_at, updated_at }.
+//           Sem cache: a lista é pequena e a curadoria tem que
+//           refletir na hora.
+//   POST /admin/mercado            (token) cria -> 201 { movimentacao }
+//   GET  /admin/mercado            (token) lista todas, incl. inativas
+//   POST /admin/mercado/:id        (token) edição parcial
+//   POST /admin/mercado/:id/desativar (token) some da leitura pública
+//   POST /admin/mercado/:id/ativar    (token) volta à leitura pública
+//        (aliases /api/admin/mercado/... nas de escrita/leitura admin)
+//
+// Status por direção: chegando = sondado|negociando|encaminhado|
+// contratado; saindo = sondado|negociando|encaminhado|vendido.
+// Combinação inválida -> 400 e nada grava. Sem foto hospedada:
+// photo_url é só URL externa oficial (https); sem foto, o front usa
+// avatar de iniciais. Seed vazio: a primeira lista real entra pela
+// curadoria, aprovada pelo Marlon — nenhum jogador inventado.
+//
+// Autenticação da curadoria: o MESMO INGEST_TOKEN dos takedowns
+// (503 sem ele configurado, 401 com ele errado). Não há interface
+// web: Marlon aprova a lista e as mudanças no chat e a atualização é
+// aplicada por este caminho — sem PR a cada contratação.
+// ---------------------------------------------------------------------------
+
+async function handleMercadoPublic(request: FastifyRequest, reply: FastifyReply) {
+  try {
+    return await listPublicMercado(pool);
+  } catch (err) {
+    request.log.error({ err, msg: 'mercado_list_error' });
+    return reply.code(500).send({ error: 'falha ao listar o radar do mercado' });
+  }
+}
+
+app.get('/mercado', handleMercadoPublic);
+app.get('/api/mercado', handleMercadoPublic);
+
+function mercadoWriteError(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  err: unknown,
+  msg: string,
+) {
+  // article_id apontando para matéria inexistente: erro do pedido,
+  // não do servidor.
+  if ((err as { code?: string })?.code === '23503') {
+    return reply.code(400).send({ error: 'article_id nao encontrado' });
+  }
+  request.log.error({ err, msg });
+  return reply.code(500).send({ error: 'falha ao gravar movimentacao do radar' });
+}
+
+async function handleMercadoCreate(request: FastifyRequest, reply: FastifyReply) {
+  if (!requireAdminToken(request, reply)) return;
+  const parsed = validateMercadoInput(request.body, { partial: false });
+  if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
+  try {
+    const movimentacao = await createMovimentacao(pool, parsed.value);
+    app.log.info({
+      msg: 'mercado_created',
+      id: movimentacao.id,
+      direction: movimentacao.direction,
+      status: movimentacao.status,
+    });
+    return reply.code(201).send({ movimentacao });
+  } catch (err) {
+    return mercadoWriteError(request, reply, err, 'mercado_create_error');
+  }
+}
+
+async function handleMercadoAdminList(request: FastifyRequest, reply: FastifyReply) {
+  if (!requireAdminToken(request, reply)) return;
+  try {
+    return { movimentacoes: await listAdminMercado(pool) };
+  } catch (err) {
+    request.log.error({ err, msg: 'mercado_admin_list_error' });
+    return reply.code(500).send({ error: 'falha ao listar o radar do mercado' });
+  }
+}
+
+async function handleMercadoUpdate(request: FastifyRequest, reply: FastifyReply) {
+  if (!requireAdminToken(request, reply)) return;
+  const { id } = request.params as { id: string };
+  if (!UUID_RE.test(id)) return reply.code(400).send({ error: 'id invalido' });
+  const parsed = validateMercadoInput(request.body, { partial: true });
+  if (!parsed.ok) return reply.code(400).send({ error: parsed.error });
+  try {
+    const result = await updateMovimentacao(pool, id, parsed.value);
+    if (!result.ok) {
+      return reply.code(result.notFound ? 404 : 400).send({ error: result.error });
+    }
+    app.log.info({
+      msg: 'mercado_updated',
+      id: result.movimentacao.id,
+      direction: result.movimentacao.direction,
+      status: result.movimentacao.status,
+      active: result.movimentacao.active,
+    });
+    return { movimentacao: result.movimentacao };
+  } catch (err) {
+    return mercadoWriteError(request, reply, err, 'mercado_update_error');
+  }
+}
+
+function handleMercadoSetActive(active: boolean) {
+  return async (request: FastifyRequest, reply: FastifyReply) => {
+    if (!requireAdminToken(request, reply)) return;
+    const { id } = request.params as { id: string };
+    if (!UUID_RE.test(id)) return reply.code(400).send({ error: 'id invalido' });
+    try {
+      const movimentacao = await setMovimentacaoActive(pool, id, active);
+      if (!movimentacao) {
+        return reply.code(404).send({ error: 'movimentacao nao encontrada' });
+      }
+      app.log.info({ msg: active ? 'mercado_activated' : 'mercado_deactivated', id });
+      return { movimentacao };
+    } catch (err) {
+      return mercadoWriteError(request, reply, err, 'mercado_set_active_error');
+    }
+  };
+}
+
+app.post('/admin/mercado', handleMercadoCreate);
+app.post('/api/admin/mercado', handleMercadoCreate);
+app.get('/admin/mercado', handleMercadoAdminList);
+app.get('/api/admin/mercado', handleMercadoAdminList);
+app.post('/admin/mercado/:id', handleMercadoUpdate);
+app.post('/api/admin/mercado/:id', handleMercadoUpdate);
+app.post('/admin/mercado/:id/desativar', handleMercadoSetActive(false));
+app.post('/api/admin/mercado/:id/desativar', handleMercadoSetActive(false));
+app.post('/admin/mercado/:id/ativar', handleMercadoSetActive(true));
+app.post('/api/admin/mercado/:id/ativar', handleMercadoSetActive(true));
 
 // ---------------------------------------------------------------------------
 // Bolão — etapa B1: cadastro (migration 012).

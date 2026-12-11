@@ -2222,3 +2222,47 @@ seguem como estavam. Se `PUSH_APP_URL` estiver definida no Render
 apontando para o domínio antigo, ela precisa ser atualizada (ou
 removida, para valer o padrão novo) — a env tem precedência sobre
 o padrão do código.
+
+## Radar do Mercado da Bola — backend (2026-12-11)
+
+Autorização de Marlon (2026-12-11 ~19:02–19:06 -03): aba nova do
+portal (no lugar do Favoritos na barra fixa; favoritos migram para
+a Config) com as movimentações de mercado acompanhadas em
+**curadoria manual aprovada por ele** — nada de extração automática
+publicando status de negociação. Esta etapa é só o backend
+(migration 018, `src/mercado.ts`, rotas em `src/server.ts`); o front
+vem depois que a PR mergear.
+
+**Modelo:** `mercado_movimentacoes` — jogador, posição, clube
+atual, direção (`chegando`/`saindo`), status, observação curta,
+matéria relacionada opcional (`article_id`/`article_url`), foto só
+como URL externa oficial (`photo_url` https, nunca baixar/hospedar;
+sem foto, o front usa avatar de iniciais), ordem/destaque
+(`sort_order`/`featured`), ativo/inativo. Status por direção:
+chegando = sondado/negociando/encaminhado/contratado; saindo =
+sondado/negociando/encaminhado/vendido. Combinação inválida não
+grava (validação no servidor + CHECK na migration). **Seed vazio:**
+nenhum jogador inventado; a primeira lista real entra pela
+curadoria, aprovada pelo Marlon.
+
+**Contrato para o front:**
+- `GET /mercado` (alias `/api/mercado`), público →
+  `{ chegando: [...], saindo: [...] }`, só ativas, fechadas
+  (contratado/vendido) primeiro, depois destaque manual e
+  atualização mais recente. Item: `{ id, player_name, position,
+  current_club, direction, status, note, article_id, article_url,
+  photo_url, sort_order, featured, active, created_at,
+  updated_at }`. Sem cache: a lista é pequena e a curadoria reflete
+  na hora.
+
+**Curadoria (como é operada):** Marlon aprova a lista e as mudanças
+no chat; a atualização é aplicada pelos endpoints administrativos
+com o mesmo token dos takedowns (`INGEST_TOKEN`, nunca exibido) —
+sem PR a cada contratação:
+- `POST /admin/mercado` cria (201), `GET /admin/mercado` lista
+  todas (inclusive inativas), `POST /admin/mercado/:id` edita
+  (parcial), `POST /admin/mercado/:id/desativar` tira da leitura
+  pública sem apagar, `POST /admin/mercado/:id/ativar` devolve
+  (aliases `/api/admin/mercado/...`). Sem token: 401; sem
+  `INGEST_TOKEN` no ambiente: 503; combinação status × direção
+  inválida: 400 e nada grava.
