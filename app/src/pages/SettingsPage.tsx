@@ -11,6 +11,7 @@ import {
   type PushState,
 } from '../lib/push';
 import { FaqPage } from './FaqPage';
+import { InstallApp } from '../components/InstallApp';
 
 // Configurações: tema + notificações + alertas por tema.
 // Notificações (Web Push, backend PR #48): ligar/desligar neste aparelho,
@@ -104,6 +105,15 @@ export function SettingsPage({
           </button>
         </div>
         <p className="page-note">O padrão é o modo escuro.</p>
+      </section>
+
+      <section className="settings-section" aria-labelledby="app-titulo">
+        <h2 id="app-titulo">Aplicativo</h2>
+        <p className="page-note">
+          Instale o Vasco News na tela inicial: abre igual a aplicativo e
+          libera as notificações.
+        </p>
+        <InstallApp variant="settings" />
       </section>
 
       <section className="settings-section" aria-labelledby="notificacoes-titulo">
