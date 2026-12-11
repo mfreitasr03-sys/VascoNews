@@ -14,6 +14,14 @@ export interface CategoryRef {
   name: string;
 }
 
+// Referência ao post do X quando a fonte primária é o X (backend
+// PR #47): o front renderiza o embed oficial a partir da URL — nunca
+// baixa nem hospeda o vídeo. Sem referência, a chave não vem na API.
+export interface XPostRef {
+  url: string;
+  has_video: boolean;
+}
+
 export interface PublicArticle {
   id: string;
   title: string;
@@ -25,6 +33,7 @@ export interface PublicArticle {
   category: CategoryRef | null;
   disclaimer?: string;
   relevance_score?: number;
+  x_post?: XPostRef | null;
 }
 
 // Detalhe de um artigo (GET /articles/:id, Etapa 3.8). Os campos de texto
@@ -45,6 +54,7 @@ export interface ClusterMember {
   published_at: string | null;
   relevance_score: number;
   source: SourceRef;
+  x_post?: XPostRef | null;
 }
 
 export interface ClusterMemberDetail extends ClusterMember {

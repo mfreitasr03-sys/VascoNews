@@ -2,6 +2,7 @@ import type { PublicArticle } from '../types';
 import { categoryLabel } from '../types';
 import { formatRelative } from '../lib/format';
 import { ArticleFullText } from './ArticleFullText';
+import { XEmbed } from './XEmbed';
 
 // Detalhe de um artigo avulso (a partir da busca, Etapa 3.8b): a busca
 // devolve artigos, não clusters — e o contrato da API não liga artigo a
@@ -38,6 +39,7 @@ export function ArticleDetail({
       </div>
       <h1 className="detail-title">{article.title}</h1>
       <p className="detail-item-meta">{article.source.name}</p>
+      {article.x_post ? <XEmbed xPost={article.x_post} /> : null}
       <ArticleFullText
         articleId={article.id}
         sourceName={article.source.name}
