@@ -1,4 +1,5 @@
 import { TorcidaPhoto } from './TorcidaPhoto';
+import { InstallApp } from './InstallApp';
 
 /**
  * Home da aba Feed (3.6e): sem cards de notícias. A foto da torcida abre
@@ -13,6 +14,10 @@ import { TorcidaPhoto } from './TorcidaPhoto';
 export function HomeView() {
   return (
     <div className="home-view">
+      {/* Instalar o app: faixa bem visível no topo da home, para bater
+          o olho e instalar (decisão do Marlon, 2026-12-11). Some para
+          quem já instalou ou dispensou há menos de 7 dias. */}
+      <InstallApp variant="banner" />
       <TorcidaPhoto />
     </div>
   );
