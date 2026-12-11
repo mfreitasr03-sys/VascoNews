@@ -56,25 +56,30 @@ export function splitIntoChunks(text: string): string[] {
   return chunks;
 }
 
-// Melhor voz em português do aparelho: pt-BR antes de pt genérico;
-// entre as pt-BR, a voz "Google" (Android/Chrome) costuma ser a mais
-// natural; depois a marcada como padrão; depois a primeira.
+// Vozes em português do aparelho, ordenadas para o seletor: pt-BR
+// antes de pt genérico; dentro do grupo, a voz "Google"
+// (Android/Chrome) primeiro, depois a marcada como padrão, depois por
+// nome. A primeira da lista é a escolha automática.
+export function listPortugueseVoices(
+  voices: SpeechSynthesisVoice[],
+): SpeechSynthesisVoice[] {
+  const rank = (v: SpeechSynthesisVoice): number => {
+    let score = v.lang.toLowerCase().startsWith('pt-br') ? 0 : 100;
+    if (!/google/i.test(v.name)) score += 10;
+    if (!v.default) score += 1;
+    return score;
+  };
+  return voices
+    .filter((v) => v.lang?.toLowerCase().startsWith('pt'))
+    .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
+
+// Melhor voz em português do aparelho (escolha automática quando a
+// pessoa ainda não escolheu no seletor).
 export function pickPortugueseVoice(
   voices: SpeechSynthesisVoice[],
 ): SpeechSynthesisVoice | null {
-  const portuguese = voices.filter((v) =>
-    v.lang?.toLowerCase().startsWith('pt'),
-  );
-  if (portuguese.length === 0) return null;
-  const brazilian = portuguese.filter((v) =>
-    v.lang.toLowerCase().startsWith('pt-br'),
-  );
-  const pool = brazilian.length > 0 ? brazilian : portuguese;
-  return (
-    pool.find((v) => /google/i.test(v.name)) ??
-    pool.find((v) => v.default) ??
-    pool[0]
-  );
+  return listPortugueseVoices(voices)[0] ?? null;
 }
 
 export function speechAvailable(): boolean {

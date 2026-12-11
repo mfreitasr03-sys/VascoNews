@@ -51,9 +51,18 @@ const TEXT =
   'O Vasco venceu por dois a zero na noite desta quinta-feira. ' +
   'Os gols saíram no segundo tempo, para alegria da torcida.';
 
+const ptVoice2 = {
+  name: 'Microsoft Maria',
+  lang: 'pt-BR',
+  default: true,
+  voiceURI: 'maria-pt-br',
+  localService: true,
+} as SpeechSynthesisVoice;
+
 describe('ArticleAudio — leitura da matéria', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    localStorage.clear();
   });
 
   it('ouvir começa com a saudação, depois título e texto, em pt-BR', () => {
@@ -130,6 +139,41 @@ describe('ArticleAudio — leitura da matéria', () => {
     expect(
       screen.queryByRole('button', { name: /Ouvir matéria/ }),
     ).not.toBeInTheDocument();
+  });
+
+  it('com mais de uma voz em português mostra o seletor e usa a escolhida', () => {
+    const synth = stubSpeech([ptVoice2, ptVoice]);
+    render(<ArticleAudio title={TITLE} text={TEXT} />);
+
+    const select = screen.getByLabelText('Voz da leitura');
+    // Escolha automática: a voz Google vem primeiro.
+    expect(select).toHaveValue('google-pt-br');
+
+    fireEvent.change(select, { target: { value: 'maria-pt-br' } });
+    expect(localStorage.getItem('vasco-news-voice-uri')).toBe('maria-pt-br');
+
+    fireEvent.click(screen.getByRole('button', { name: /Ouvir matéria/ }));
+    expect(spoken(synth, 0).voice).toBe(ptVoice2);
+  });
+
+  it('com uma voz só não mostra seletor', () => {
+    stubSpeech([ptVoice]);
+    render(<ArticleAudio title={TITLE} text={TEXT} />);
+    expect(screen.queryByLabelText('Voz da leitura')).not.toBeInTheDocument();
+  });
+
+  it('trocar a voz durante a leitura reinicia o trecho nela', () => {
+    const synth = stubSpeech([ptVoice, ptVoice2]);
+    render(<ArticleAudio title={TITLE} text={TEXT} />);
+    fireEvent.click(screen.getByRole('button', { name: /Ouvir matéria/ }));
+    act(() => spoken(synth, 0).onend?.()); // agora no título
+
+    fireEvent.change(screen.getByLabelText('Voz da leitura'), {
+      target: { value: 'maria-pt-br' },
+    });
+    const restarted = spoken(synth, synth.speak.mock.calls.length - 1);
+    expect(restarted.text).toBe(TITLE);
+    expect(restarted.voice).toBe(ptVoice2);
   });
 
   it('sem voz em português mostra indisponível', () => {
