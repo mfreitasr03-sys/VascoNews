@@ -270,7 +270,10 @@ describe.skipIf(!dbAvailable)('migration 005 (Postgres real)', () => {
     expect(Number(artStillThere.rows[0].n)).toBe(1);
   });
 
-  it('seed não reintroduz `geral` (roda o seed de verdade)', async () => {
+  // Subprocesso real (npx + tsx + seed): sob carga paralela passa de
+  // 5 s fácil — era o timeout intermitente deste teste. Timeout
+  // explícito alinhado ao do execFileSync (60 s).
+  it('seed não reintroduz `geral` (roda o seed de verdade)', { timeout: 90_000 }, async () => {
     // Auto-suficiente: aplica a 005 aqui (não depende do teste anterior).
     await pool.query(readMigration('005_categories_padrao.sql'));
     execFileSync('npx', ['tsx', 'src/seed.ts'], {

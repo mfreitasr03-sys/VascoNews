@@ -35,6 +35,7 @@ const dbAvailable = await probe();
 describe.skipIf(!dbAvailable)('article_scores.needs_review (Postgres real)', () => {
   let pool: pg.Pool;
   let articleId: string;
+  let sourceId: string;
 
   async function readFlag(): Promise<boolean> {
     const { rows } = await pool.query<{ needs_review: boolean }>(
@@ -64,11 +65,18 @@ describe.skipIf(!dbAvailable)('article_scores.needs_review (Postgres real)', () 
       'utf8',
     );
     await pool.query(migration);
+    // Fonte PRÓPRIA do teste (não depende do seed: banco virgem
+    // migrate-only não tem fontes).
+    const stamp = Date.now();
     const { rows: srcs } = await pool.query<{ id: string }>(
-      'SELECT id FROM sources ORDER BY slug LIMIT 1',
+      `INSERT INTO sources (slug, name, type, feed_url, site_url, active)
+       VALUES ($1, 'Fonte de teste needs-review', 'rss',
+               'https://exemplo-teste.invalid/feed/', 'https://exemplo-teste.invalid/', false)
+       RETURNING id`,
+      [`teste-needs-review-${stamp}`],
     );
-    if (!srcs[0]) throw new Error('banco sem fontes para o teste');
-    const url = `https://exemplo.com/needs-review-${Date.now()}`;
+    sourceId = srcs[0].id;
+    const url = `https://exemplo.com/needs-review-${stamp}`;
     const { rows } = await pool.query<{ id: string }>(
       `INSERT INTO articles
          (source_id, url, url_hash, title, excerpt, title_norm)
@@ -87,6 +95,7 @@ describe.skipIf(!dbAvailable)('article_scores.needs_review (Postgres real)', () 
 
   afterAll(async () => {
     await pool.query('DELETE FROM articles WHERE id = $1', [articleId]);
+    if (sourceId) await pool.query('DELETE FROM sources WHERE id = $1', [sourceId]);
     await pool.end();
   });
 

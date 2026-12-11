@@ -99,8 +99,8 @@ const USER_A = randomUUID(); // Zeca
 const USER_B = randomUUID(); // Beto
 
 const TOKENS: Record<string, { id: string; email: string | null }> = {
-  'token-usuario-a': { id: USER_A, email: 'usuario-a@exemplo.local' },
-  'token-usuario-b': { id: USER_B, email: 'usuario-b@exemplo.local' },
+  'token-usuario-a': { id: USER_A, email: 'bolao-b3p2-zeca@exemplo.local' },
+  'token-usuario-b': { id: USER_B, email: 'bolao-b3p2-beto@exemplo.local' },
 };
 
 async function tokenStub(token: string) {
@@ -168,6 +168,11 @@ describe.skipIf(!dbAvailable)('bolão B3 parte 2 — jogos, edições e alias (P
     );
     await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [
       [USER_A, USER_B],
+    ]);
+    // Resto de rodada interrompida: mesmo e-mail, outro id — sem isto
+    // o createProfile bate no UNIQUE de users.email (409).
+    await pool.query('DELETE FROM users WHERE email = ANY($1::text[])', [
+      ['bolao-b3p2-zeca@exemplo.local', 'bolao-b3p2-beto@exemplo.local'],
     ]);
 
     // created_at explícito em 2098 (mais recente que as edições

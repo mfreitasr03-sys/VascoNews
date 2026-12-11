@@ -8,15 +8,20 @@ import { loadYoutubeChannels } from '../src/ingest/youtube-channels.js';
 // renderiza o XML, então só o fetch em Node prova o conteúdo).
 // Timeout longo: o proxy de saída da VM é lento (RSS_TIMEOUT 20s).
 //
-// COMPORTAMENTO EM 503/429: o YouTube limita o IP de saída da VM após
-// muitos fetches (observado em 2026-12-09 ~07:10: 2 canais com 503
-// persistente por minutos, depois um 3º — enquanto Vasco TV seguia com
-// 15 itens). Erro retentável NÃO é falha do código nem dos IDs: o teste
-// marca skip e registra quais canais estavam indisponíveis, em vez de
-// falhar a suíte por flutuação da rede. Erro não-retentável (404, feed
-// vazio, channel_id errado, parse) falha de verdade. A prova dos IDs já
-// foi obtida em execuções verdes anteriores + nas rodadas de ingestão
-// ao vivo da 3.7 (60 vídeos reais ingeridos, classificados e servidos).
+// COMPORTAMENTO EM 403/503/429: o YouTube limita/bloqueia o IP de
+// saída da VM após muitos fetches (503 observado em 2026-12-09
+// ~07:10: 2 canais com 503 persistente por minutos, depois um 3º —
+// enquanto Vasco TV seguia com 15 itens; 403 observado nas auditorias
+// de 2026-12-11, derrubando a suíte inteira: é o bloqueio anti-bot
+// para IP de datacenter, não channel_id errado). Erro de
+// indisponibilidade/bloqueio NÃO é falha do código nem dos IDs: o
+// teste marca skip explícito e registra quais canais estavam
+// indisponíveis, em vez de falhar a suíte por flutuação da rede.
+// Erro não-retentável de verdade (404, feed vazio, channel_id
+// errado, parse) falha. O parsing continua coberto sem rede por
+// test/youtube-rss.test.ts (fixtures). A prova dos IDs já foi obtida
+// em execuções verdes anteriores + nas rodadas de ingestão ao vivo
+// da 3.7 (60 vídeos reais ingeridos, classificados e servidos).
 
 describe('feeds RSS dos 4 canais (ao vivo)', () => {
   // Rede real: o YouTube devolve 503 intermitente por feed (observado em
@@ -35,10 +40,15 @@ describe('feeds RSS dos 4 canais (ao vivo)', () => {
         try {
           videos = await fetchYoutubeChannelRss(ch, 280);
         } catch (err) {
-          if (isRetryableFeedError(err)) {
-            const msg = err instanceof Error ? err.message : String(err);
+          // 403 = bloqueio anti-bot do YouTube para o IP de saída
+          // (datacenter), não feed/canal errado: indisponível, como
+          // 429/5xx. isRetryableFeedError (produção) não inclui 403
+          // porque na ingestão retentar 403 não ajuda — aqui, no
+          // teste ao vivo, ele só prova que a rede externa recusou.
+          const msg = err instanceof Error ? err.message : String(err);
+          if (isRetryableFeedError(err) || /Status code 403/.test(msg)) {
             unavailable.push(`${ch.slug} (${msg})`);
-            console.log(`feed ${ch.slug}: INDISPONÍVEL (erro retentável): ${msg}`);
+            console.log(`feed ${ch.slug}: INDISPONÍVEL (erro retentável/bloqueio): ${msg}`);
             continue;
           }
           throw err;

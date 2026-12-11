@@ -211,6 +211,14 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     app = serverApp;
     await app.ready();
 
+    // Resto de rodada interrompida: mesmos e-mails, outros ids
+    // (randomUUID a cada rodada) — sem isto a criação de perfil bate
+    // no UNIQUE de users.email e responde 409. Os e-mails usuario-*
+    // são exclusivos deste arquivo (b3/b3-parte2 usam prefixo próprio).
+    await pool.query('DELETE FROM users WHERE email = ANY($1::text[])', [
+      Object.values(TOKENS).map((t) => t.email).filter(Boolean),
+    ]);
+
     const edition = await pool.query<{ id: string }>(
       `INSERT INTO bolao_editions (name, season, status)
        VALUES ($1, $2, 'draft') RETURNING id`,

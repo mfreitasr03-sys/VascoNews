@@ -3,8 +3,13 @@
 //
 // Não usa mock: aplica a migration 002 (idempotente), grava e lê de
 // ai_cache e article_scores de verdade e limpa tudo no finally.
-// Se o banco não estiver acessível, o bloco é pulado com aviso (não falha
-// silenciosamente: o skip aparece no relatório do vitest).
+// Fixture PRÓPRIA (fonte + artigo criados no beforeAll e apagados no
+// afterAll): a versão anterior pegava "o artigo mais recente do
+// banco" — quebrava em banco virgem (migrate+seed, sem artigos:
+// "banco sem artigos para o teste") e mutava um artigo real/comparti-
+// lhado com outros arquivos em paralelo. Se o banco não estiver
+// acessível, o bloco é pulado com aviso (não falha silenciosamente:
+// o skip aparece no relatório do vitest).
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { createHash } from 'node:crypto';
@@ -41,11 +46,13 @@ const dbAvailable = await probe();
 describe.skipIf(!dbAvailable)('ai_cache + article_scores (Postgres real)', () => {
   let pool: pg.Pool;
   let articleId: string;
-  let oldRelevance: number;
-  let oldCategories: string[];
+  let sourceId: string;
   // CHAR(64) no Postgres completa com espaços: o hash de teste precisa ter
   // 64 caracteres, como um sha256 real, para a comparação ser exata.
   const testHash = createHash('sha256').update(`test-etapa2-${Date.now()}`).digest('hex');
+  const stamp = `${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
+  const testSourceSlug = `teste-ai-cache-${stamp}`;
+  const testArticleUrl = `https://exemplo-teste.invalid/ai-cache-${stamp}`;
 
   beforeAll(async () => {
     pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
@@ -54,36 +61,36 @@ describe.skipIf(!dbAvailable)('ai_cache + article_scores (Postgres real)', () =>
       'utf8',
     );
     await pool.query(migration);
-    const { rows } = await pool.query<{ id: string; relevance_score: string }>(
-      'SELECT id, relevance_score FROM articles ORDER BY published_at DESC LIMIT 1',
+    // Categorias usadas pelo teste: garantidas aqui para o banco
+    // virgem (migrate sem seed já as cria via 001/002; o INSERT é
+    // no-op nesse caso e cobre um banco só com a 002 aplicada).
+    await pool.query(
+      `INSERT INTO categories (slug, name) VALUES ('jogo', 'Jogo'), ('base', 'Base')
+       ON CONFLICT (slug) DO NOTHING`,
     );
-    if (!rows[0]) throw new Error('banco sem artigos para o teste');
-    articleId = rows[0].id;
-    oldRelevance = Number(rows[0].relevance_score);
-    const cats = await pool.query<{ slug: string }>(
-      `SELECT c.slug FROM article_categories ac
-         JOIN categories c ON c.id = ac.category_id
-        WHERE ac.article_id = $1`,
-      [articleId],
+    const src = await pool.query<{ id: string }>(
+      `INSERT INTO sources (slug, name, type, feed_url, site_url, active)
+       VALUES ($1, 'Fonte de teste (ai-cache)', 'rss',
+               'https://exemplo-teste.invalid/feed/', 'https://exemplo-teste.invalid/', false)
+       RETURNING id`,
+      [testSourceSlug],
     );
-    oldCategories = cats.rows.map((r) => r.slug);
+    sourceId = src.rows[0].id;
+    const art = await pool.query<{ id: string }>(
+      `INSERT INTO articles (source_id, url, url_hash, title, excerpt, title_norm, published_at)
+       VALUES ($1, $2, $3, 'Artigo de teste ai-cache', 'Trecho de teste.',
+               'artigo de teste ai-cache', now())
+       RETURNING id`,
+      [sourceId, testArticleUrl, createHash('sha256').update(testArticleUrl).digest('hex')],
+    );
+    articleId = art.rows[0].id;
   });
 
   afterAll(async () => {
     await pool.query('DELETE FROM ai_cache WHERE content_hash = $1', [testHash]);
-    await pool.query('DELETE FROM article_scores WHERE article_id = $1', [articleId]);
-    await pool.query('UPDATE articles SET relevance_score = $2 WHERE id = $1', [
-      articleId,
-      oldRelevance,
-    ]);
-    await pool.query('DELETE FROM article_categories WHERE article_id = $1', [articleId]);
-    for (const slug of oldCategories) {
-      await pool.query(
-        `INSERT INTO article_categories (article_id, category_id)
-         SELECT $1, id FROM categories WHERE slug = $2 ON CONFLICT DO NOTHING`,
-        [articleId, slug],
-      );
-    }
+    // A cascata apaga article_scores e article_categories do artigo.
+    if (articleId) await pool.query('DELETE FROM articles WHERE id = $1', [articleId]);
+    if (sourceId) await pool.query('DELETE FROM sources WHERE id = $1', [sourceId]);
     await pool.end();
   });
 

@@ -198,6 +198,7 @@ describe.skipIf(!dbAvailable)('materia completa (Postgres real)', () => {
   const titleLow = 'Vasco empata sem gols fora de casa';
   let idOk: string;
   let idFail: string;
+  let sourceId: string;
   let idTaken: string;
   let idLow: string;
   const calledUrls: string[] = [];
@@ -226,11 +227,19 @@ describe.skipIf(!dbAvailable)('materia completa (Postgres real)', () => {
     app = serverApp;
     await app.ready();
 
+    // Fonte PRÓPRIA do teste (não depende do seed: banco virgem
+    // migrate-only não tem fontes — a versão anterior exigia
+    // ">= 1 fonte no banco").
+    const sourceSlug = `teste-fulltext-${stamp}`;
     const { rows: srcs } = await pool.query<{ id: string; slug: string }>(
-      'SELECT id, slug FROM sources ORDER BY slug LIMIT 1',
+      `INSERT INTO sources (slug, name, type, feed_url, site_url, active)
+       VALUES ($1, 'Fonte de teste fulltext', 'rss',
+               'https://exemplo-teste.invalid/feed/', 'https://exemplo-teste.invalid/', false)
+       RETURNING id, slug`,
+      [sourceSlug],
     );
-    if (srcs.length < 1) throw new Error('banco sem fontes para o teste');
     const source = srcs[0];
+    sourceId = source.id;
     const intel = loadIntelligenceConfig();
     const { rows: cats } = await pool.query<{ id: string; slug: string }>('SELECT id, slug FROM categories');
     const ctx = {
@@ -326,6 +335,7 @@ describe.skipIf(!dbAvailable)('materia completa (Postgres real)', () => {
       [idOk, idFail, idTaken, idLow].filter(Boolean),
     ]);
     await pool.query("DELETE FROM content_takedowns WHERE requested_by LIKE 'teste-fulltext%'");
+    if (sourceId) await pool.query('DELETE FROM sources WHERE id = $1', [sourceId]);
     await pool.end();
   });
 
@@ -358,17 +368,17 @@ describe.skipIf(!dbAvailable)('materia completa (Postgres real)', () => {
       pool.query(
         `INSERT INTO articles (source_id, url, url_hash, title, excerpt, title_norm, published_at,
            republication_basis, republicado_integral)
-         VALUES ((SELECT id FROM sources LIMIT 1), $1, $2, 'x', 'y', 'x', now(),
+         VALUES ($3, $1, $2, 'x', 'y', 'x', now(),
            'sem_autorizacao_presuncao_publica', true)`,
-        [`https://exemplo.com/fulltext-check-${stamp}`, urlHash(`https://exemplo.com/fulltext-check-${stamp}`)],
+        [`https://exemplo.com/fulltext-check-${stamp}`, urlHash(`https://exemplo.com/fulltext-check-${stamp}`), sourceId],
       ),
     ).rejects.toThrow(/check constraint/i);
     const { rows } = await pool.query<{ id: string }>(
       `INSERT INTO articles (source_id, url, url_hash, title, excerpt, title_norm, published_at,
          republication_basis, republicado_integral, full_text)
-       VALUES ((SELECT id FROM sources LIMIT 1), $1, $2, 'x', 'y', 'x', now(),
+       VALUES ($3, $1, $2, 'x', 'y', 'x', now(),
          'excecao_art46', true, 'Texto de teste.') RETURNING id`,
-      [`https://exemplo.com/fulltext-check-ok-${stamp}`, urlHash(`https://exemplo.com/fulltext-check-ok-${stamp}`)],
+      [`https://exemplo.com/fulltext-check-ok-${stamp}`, urlHash(`https://exemplo.com/fulltext-check-ok-${stamp}`), sourceId],
     );
     await pool.query('DELETE FROM articles WHERE id = $1', [rows[0].id]);
   });
