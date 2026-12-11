@@ -108,18 +108,20 @@ describe('payload e configuração', () => {
         sourceName: 'X',
         relevance: 80,
       },
-      'https://vasnoticias.vercel.app',
+      'https://vasco365.vercel.app',
     );
-    expect(payload.title).toBe('Vasco News — Mercado da bola');
+    expect(payload.title).toBe('Vasco365 — Mercado da bola');
     expect(payload.body).toBe('Vasco avança por Kaio César');
-    expect(payload.url).toBe('https://vasnoticias.vercel.app/?artigo=artigo-1');
-    expect(payload.icon).toBe('https://vasnoticias.vercel.app/icon.svg');
+    expect(payload.url).toBe('https://vasco365.vercel.app/?artigo=artigo-1');
+    expect(payload.icon).toBe('https://vasco365.vercel.app/icon.svg');
     expect(payload.tag).toBe('cluster-1');
     expect(payload.data.source).toBe('X');
   });
 
   it('(d) sem VAPID no ambiente, vapid é null (desligado gracioso)', () => {
     expect(loadPushConfig({}).vapid).toBeNull();
+    // Base padrão dos links/ícone da notificação: domínio oficial atual.
+    expect(loadPushConfig({}).appUrl).toBe('https://vasco365.vercel.app');
     expect(loadPushConfig({ VAPID_PUBLIC_KEY: 'pub' }).vapid).toBeNull();
     const cfg = loadPushConfig({
       VAPID_PUBLIC_KEY: 'pub',
@@ -180,7 +182,7 @@ async function applyMigrations(pool: pg.Pool): Promise<void> {
 const MARK = `push-test-${randomUUID().slice(0, 8)}`;
 const FAKE_CONFIG: PushConfig = {
   vapid: { publicKey: 'pub-teste', privateKey: 'priv-teste', subject: 'mailto:teste@exemplo.com' },
-  appUrl: 'https://vasnoticias.vercel.app',
+  appUrl: 'https://vasco365.vercel.app',
   maxPerHour: 3,
   maxPerRun: 3,
 };
@@ -367,12 +369,12 @@ describe.skipIf(!dbAvailable)('push — integração com Postgres (sender mockad
     const okCalls = calls.filter((c) => c.endpoint.endsWith('/ok'));
     expect(okCalls).toHaveLength(2);
     const titles = okCalls.map((c) => JSON.parse(c.payload).title as string).sort();
-    expect(titles).toEqual(['Vasco News — Mercado da bola', 'Vasco News — Pré-jogo']);
+    expect(titles).toEqual(['Vasco365 — Mercado da bola', 'Vasco365 — Pré-jogo']);
     const mercadoPayload = JSON.parse(
       okCalls.find((c) => JSON.parse(c.payload).data.category === 'mercado-da-bola')!.payload,
     );
     expect(mercadoPayload.url).toBe(
-      `https://vasnoticias.vercel.app/?artigo=${mercado.articleId}`,
+      `https://vasco365.vercel.app/?artigo=${mercado.articleId}`,
     );
     expect(mercadoPayload.tag).toBe(mercado.clusterId);
     void preJogo;

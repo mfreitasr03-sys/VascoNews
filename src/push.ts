@@ -108,7 +108,7 @@ function envPositiveInt(raw: string | undefined, fallback: number): number {
  * passo manual pede os três (ver docs/DEPLOY.md).
  */
 export function loadPushConfig(env: NodeJS.ProcessEnv = process.env): PushConfig {
-  const appUrl = (env.PUSH_APP_URL || 'https://vasnoticias.vercel.app').replace(/\/+$/, '');
+  const appUrl = (env.PUSH_APP_URL || 'https://vasco365.vercel.app').replace(/\/+$/, '');
   const publicKey = env.VAPID_PUBLIC_KEY?.trim() || '';
   const privateKey = env.VAPID_PRIVATE_KEY?.trim() || '';
   const subject = env.VAPID_SUBJECT?.trim() || appUrl;
@@ -248,7 +248,7 @@ const CATEGORY_LABEL: Record<string, string> = {
 export function buildPushPayload(candidate: PushCandidate, appUrl: string) {
   const label = CATEGORY_LABEL[candidate.category] ?? candidate.category;
   return {
-    title: `Vasco News — ${label}`,
+    title: `Vasco365 — ${label}`,
     body: candidate.title,
     icon: `${appUrl}/icon.svg`,
     tag: candidate.clusterId,

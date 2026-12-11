@@ -460,7 +460,7 @@ describe('bolão B2.1 — cliente FERJ (sem rede)', () => {
     expect(seen[0].url).toBe(
       'https://www.fferj.com.br/partidas?visao=mes&mes=1&ano=2027&genero=MASCULINO',
     );
-    expect(seen[0].headers?.['User-Agent']).toMatch(/VascoNewsBot/);
+    expect(seen[0].headers?.['User-Agent']).toMatch(/Vasco365Bot/);
     expect(page.matches.length).toBe(5);
     expect(page.requestsUsed).toBe(1);
     expect(getFerjUsage().requests).toBe(1);

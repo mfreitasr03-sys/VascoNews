@@ -1,7 +1,7 @@
-# Regulamento do Bolão Vasco News — 1ª edição (Campeonato Carioca 2027)
+# Regulamento do Bolão Vasco365 — 1ª edição (Campeonato Carioca 2027)
 
-O Bolão Vasco News é um concurso promocional gratuito, organizado
-pelo Vasco News, agregador independente e não oficial de notícias
+O Bolão Vasco365 é um concurso promocional gratuito, organizado
+pelo Vasco365, agregador independente e não oficial de notícias
 do Vasco da Gama. Não é aposta: a participação é gratuita, não há
 pagamento para palpitar e não há prêmio em dinheiro.
 
@@ -17,7 +17,7 @@ pagamento para palpitar e não há prêmio em dinheiro.
   histórico, e contatar os ganhadores. O ranking público mostra
   apenas o nome de exibição e os pontos — nunca e-mail ou
   telefone.
-- O Vasco News não vende nem compartilha os dados de cadastro.
+- O Vasco365 não vende nem compartilha os dados de cadastro.
   Dados de entrega do prêmio (tamanho de camisa, endereço e CPF)
   só são pedidos **aos ganhadores**, depois do resultado, e só
   para a entrega do prêmio.
@@ -103,7 +103,7 @@ dentro do prazo, dados de cadastro consistentes).
 - **2º lugar:** uma camisa do Vasco (modelo de torcedor).
 - **3º lugar:** um boné do Vasco.
 - Os prêmios da 1ª edição são custeados pela organização do
-  Bolão Vasco News.
+  Bolão Vasco365.
 - O tamanho da camisa é informado **pelo ganhador, depois do
   resultado** — a camisa do 1º lugar é comprada após a definição
   do vencedor, para o tamanho certo. O boné pode ser comprado
@@ -118,7 +118,7 @@ dentro do prazo, dados de cadastro consistentes).
 - Uma conta por pessoa. Contas duplicadas, palpites fora do
   prazo e dados de cadastro falsos podem levar à desclassificação
   do participante, após a conferência manual do pódio.
-- O Vasco News pode corrigir erros de operação (placar, horário,
+- O Vasco365 pode corrigir erros de operação (placar, horário,
   apuração) e registrar a correção no histórico, conforme a
   seção 6.
 
@@ -126,10 +126,10 @@ dentro do prazo, dados de cadastro consistentes).
 
 - A participação é gratuita e implica a aceitação deste
   regulamento.
-- O Vasco News é um veículo independente e não oficial, sem
+- O Vasco365 é um veículo independente e não oficial, sem
   vínculo com o Club de Regatas Vasco da Gama. O bolão não é
   organizado, endossado ou premiado pelo clube.
 - Este regulamento pode ser atualizado antes do início da
-  edição; a versão vigente é a publicada pelo Vasco News.
+  edição; a versão vigente é a publicada pelo Vasco365.
   Mudanças após o início da edição só valem para corrigir erro
   material e são comunicadas aos participantes.

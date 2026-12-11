@@ -1,4 +1,4 @@
-# Deploy — Vasco News (Etapa 3.5, em preparação)
+# Deploy — Vasco365 (Etapa 3.5, em preparação)
 
 > **Status: NADA FOI PUBLICADO.** Esta é a fase de preparação: arquivos de
 > deploy prontos, preços pesquisados, nenhuma conta criada, nenhum cartão,
@@ -90,7 +90,7 @@ Backend (API e worker) — ver `.env.example`:
   `npx web-push generate-vapid-keys`; a privada só no provedor, nunca
   no repo/chat/PR) e `VAPID_SUBJECT` (`mailto:` ou URL https: de
   contato). Opcionais: `PUSH_APP_URL` (base dos links, padrão
-  `https://vasnoticias.vercel.app`), `PUSH_MAX_PER_HOUR=3` (teto por
+  `https://vasco365.vercel.app`), `PUSH_MAX_PER_HOUR=3` (teto por
   aparelho), `PUSH_MAX_PER_RUN=3` (teto por rodada).
 
 ## Ingestão sem worker — POST /ingest (Etapa 3.5)
@@ -218,7 +218,7 @@ worker gratuito no Render); a ingestão é via agendador externo chamando
 
 ## Preços verificados (pesquisa de 2026-12-08, páginas oficiais)
 
-Uso de teste do Vasco News: poucas dezenas de acessos/dia, ingestão a cada
+Uso de teste do Vasco365: poucas dezenas de acessos/dia, ingestão a cada
 10 min, ~300–400 artigos no banco, frontend PWA estático.
 
 ### Frontend — Vercel Hobby: US$ 0/mês
@@ -335,7 +335,7 @@ Uso de teste do Vasco News: poucas dezenas de acessos/dia, ingestão a cada
   automaticamente para Pay As You Go e os US$ 5 do mês são removidos — o
   mês inteiro passa a ser cobrado pelas tarifas padrão desde o primeiro
   centavo**, não só o excedente.
-- Conta para o Vasco News (região iad): API 256 MB (US$ 2,19) + worker
+- Conta para o Vasco365 (região iad): API 256 MB (US$ 2,19) + worker
   256 MB (US$ 2,19) = **US$ 4,38/mês — dentro dos US$ 5, sobrando US$ 0,62**
   (margem fina; monitorar o uso no dashboard). Não cabe junto com o
   Postgres da Fly (Developer US$ 4/mês): US$ 6,19 > US$ 5 — por isso o
@@ -364,7 +364,7 @@ Uso de teste do Vasco News: poucas dezenas de acessos/dia, ingestão a cada
   Pay As You Go e o mês inteiro é cobrado desde o 1º centavo; mitigação:
   monitorar o uso no dashboard da Fly e manter as máquinas em 256 MB em
   `iad`; (2) Vercel Hobby é só para uso pessoal não comercial — se o
-  Vasco News for monetizar (ads/assinatura), precisa do Pro (US$ 20/mês);
+  Vasco365 for monetizar (ads/assinatura), precisa do Pro (US$ 20/mês);
   (3) Supabase Free pausa após 1 semana sem atividade — a ingestão a
   cada 10 min impede isso, mas se a ingestão parar por mais de 7 dias é
   preciso retomar manualmente no dashboard; (4) sem backups automáticos

@@ -9,7 +9,7 @@ User-agent: *
 Disallow: /admin/
 Disallow: /busca
 
-User-agent: VascoNewsBot
+User-agent: Vasco365Bot
 Disallow: /feed-privado/
 
 User-agent: GPTBot
@@ -25,18 +25,18 @@ Disallow: /
 
   it('permite caminho liberado para *', () => {
     const rules = parseRobotsTxt(body);
-    expect(isPathAllowed(rules, '/feed/', 'VascoNewsBot')).toBe(true);
+    expect(isPathAllowed(rules, '/feed/', 'Vasco365Bot')).toBe(true);
     expect(isPathAllowed(rules, '/esporte/rss.xml', 'OutroBot')).toBe(true);
   });
 
   it('bloqueia caminho sob Disallow', () => {
     const rules = parseRobotsTxt(body);
-    expect(isPathAllowed(rules, '/admin/painel', 'VascoNewsBot')).toBe(false);
-    expect(isPathAllowed(rules, '/feed-privado/rss.xml', 'VascoNewsBot')).toBe(false);
+    expect(isPathAllowed(rules, '/admin/painel', 'Vasco365Bot')).toBe(false);
+    expect(isPathAllowed(rules, '/feed-privado/rss.xml', 'Vasco365Bot')).toBe(false);
   });
 
   it('sem robots (regras vazias) permite tudo', () => {
-    expect(isPathAllowed([], '/qualquer/feed.xml', 'VascoNewsBot')).toBe(true);
+    expect(isPathAllowed([], '/qualquer/feed.xml', 'Vasco365Bot')).toBe(true);
   });
 });
 

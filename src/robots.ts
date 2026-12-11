@@ -22,7 +22,7 @@ interface RobotsRule {
   allows: string[];
 }
 
-const USER_AGENT = 'VascoNewsBot/0.1 (agregador nao-oficial; +https://example.invalid/vasco-news)';
+const USER_AGENT = 'Vasco365Bot/0.1 (agregador nao-oficial; +https://vasco365.vercel.app)';
 
 export function userAgent(): string {
   return USER_AGENT;
@@ -60,7 +60,7 @@ function ruleApplies(rule: RobotsRule, ua: string): boolean {
 }
 
 /** Regra: o Allow mais específico vence; senão, o Disallow mais específico. */
-export function isPathAllowed(rules: RobotsRule[], path: string, ua = 'VascoNewsBot'): boolean {
+export function isPathAllowed(rules: RobotsRule[], path: string, ua = 'Vasco365Bot'): boolean {
   let bestAllow = -1;
   let bestDisallow = -1;
   for (const rule of rules) {
