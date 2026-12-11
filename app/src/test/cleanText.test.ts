@@ -60,6 +60,23 @@ describe('cleanArticleText', () => {
     expect(cleanArticleText(text)).toBe(text);
   });
 
+  it('remove o bloco "Leia Mais:" com títulos colados (exemplo real da CNN)', () => {
+    const text =
+      'Paralelamente, o Athletico-PR fez proposta pelo jogador.\n' +
+      'Leia Mais:Morre Paulinho Massariol, ex-Vasco e artilheiro do Brasileirão de 1978CBF divulga, e árbitro mantém expulsão de zagueiro sem ver todas as imagensVasco monitora situação de Marcos Antônio, do São Paulo\n' +
+      'Além disso, o cenário contratual favorece uma transferência imediata.';
+    expect(cleanArticleText(text)).toBe(
+      'Paralelamente, o Athletico-PR fez proposta pelo jogador.\n\n' +
+        'Além disso, o cenário contratual favorece uma transferência imediata.',
+    );
+  });
+
+  it('preserva "Leia mais" legítimo, sem títulos colados', () => {
+    const text =
+      'Leia mais: o Vasco volta a treinar na segunda-feira, em São Januário, com portões fechados para a imprensa.';
+    expect(cleanArticleText(text)).toBe(text);
+  });
+
   it('não altera matéria sem resíduo', () => {
     const text = 'Primeiro parágrafo.\n\nSegundo parágrafo, com detalhes.';
     expect(cleanArticleText(text)).toBe(text);

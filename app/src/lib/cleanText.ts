@@ -40,6 +40,15 @@ function isResidue(text: string): boolean {
     if (times >= 1 && wordsOutsideTimes(rest).length <= 3) return true;
     return false;
   }
+  // "Leia Mais:" + títulos relacionados colados (variante vista em matéria
+  // da CNN): os títulos vêm sem espaço entre eles ("1978CBF divulga..."),
+  // sinal que texto legítimo não tem. Sem esse sinal, preserva.
+  const leiaMais = /^leia\s+mais\s*:\s*/i.exec(trimmed);
+  if (leiaMais) {
+    const rest = trimmed.slice(leiaMais[0].length);
+    const glued = rest.match(/[a-zà-ÿ0-9][A-ZÀ-Þ]/g)?.length ?? 0;
+    if (glued >= 1) return true;
+  }
   // Linha só de horários (sem título): resíduo quando os horários dominam.
   if (times >= 3 && wordsOutsideTimes(trimmed).length <= 2) return true;
   return false;
