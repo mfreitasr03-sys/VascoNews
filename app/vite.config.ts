@@ -15,10 +15,10 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg'],
       manifest: {
-        name: 'Vasco News',
-        short_name: 'Vasco News',
+        name: 'Vasco365',
+        short_name: 'Vasco365',
         description:
-          'Portal independente (não oficial) de notícias sobre o Vasco da Gama.',
+          '365 dias ligado no Vascão. Portal independente (não oficial) de notícias sobre o Vasco da Gama.',
         lang: 'pt-BR',
         start_url: '/',
         scope: '/',

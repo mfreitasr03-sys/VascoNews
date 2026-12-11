@@ -4,9 +4,9 @@ import { FaqPage, EDITORIAL_POLICY_URL } from '../pages/FaqPage';
 import { SettingsPage } from '../pages/SettingsPage';
 
 const QUESTIONS = [
-  'O Vasco News produz todas as notícias que publica?',
-  'O Vasco News pode republicar matérias completas de outros sites?',
-  'Como o Vasco News identifica a origem das notícias?',
+  'O Vasco365 produz todas as notícias que publica?',
+  'O Vasco365 pode republicar matérias completas de outros sites?',
+  'Como o Vasco365 identifica a origem das notícias?',
   'E se um veículo ou autor solicitar a retirada de uma notícia?',
   'Como solicitar a retirada de uma publicação?',
 ];

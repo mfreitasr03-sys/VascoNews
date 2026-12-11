@@ -9,29 +9,29 @@ export const EDITORIAL_POLICY_URL =
 
 const FAQ_ITEMS: { question: string; answer: string; note?: string }[] = [
   {
-    question: 'O Vasco News produz todas as notícias que publica?',
+    question: 'O Vasco365 produz todas as notícias que publica?',
     answer:
-      'Não. O Vasco News trabalha com curadoria de informações de diferentes veículos, jornalistas e canais que cobrem o Vasco da Gama. Nosso objetivo é centralizar informações relevantes e facilitar o acompanhamento do torcedor.',
+      'Não. O Vasco365 trabalha com curadoria de informações de diferentes veículos, jornalistas e canais que cobrem o Vasco da Gama. Nosso objetivo é centralizar informações relevantes e facilitar o acompanhamento do torcedor.',
   },
   {
-    question: 'O Vasco News pode republicar matérias completas de outros sites?',
+    question: 'O Vasco365 pode republicar matérias completas de outros sites?',
     answer:
       'Sim, sempre identificamos a origem do conteúdo e, quando disponível, seu autor.',
   },
   {
-    question: 'Como o Vasco News identifica a origem das notícias?',
+    question: 'Como o Vasco365 identifica a origem das notícias?',
     answer:
       'As publicações de terceiros apresentam identificação do veículo ou canal de origem, preservando a atribuição do conteúdo.',
   },
   {
     question: 'E se um veículo ou autor solicitar a retirada de uma notícia?',
     answer:
-      'O Vasco News respeita os direitos dos veículos e autores originais. Caso a origem da publicação solicite a retirada de uma notícia republicada, providenciaremos sua remoção imediata do portal.',
+      'O Vasco365 respeita os direitos dos veículos e autores originais. Caso a origem da publicação solicite a retirada de uma notícia republicada, providenciaremos sua remoção imediata do portal.',
   },
   {
     question: 'Como solicitar a retirada de uma publicação?',
     answer:
-      'O interessado poderá entrar em contato pelos canais oficiais disponibilizados pelo Vasco News, informando a URL da publicação no portal e a origem do conteúdo.',
+      'O interessado poderá entrar em contato pelos canais oficiais disponibilizados pelo Vasco365, informando a URL da publicação no portal e a origem do conteúdo.',
     note: 'Os canais oficiais de contato para retirada ainda não foram definidos.',
   },
 ];
@@ -54,7 +54,7 @@ export function FaqPage({ onBack }: { onBack: () => void }) {
         <h2 id="faq-politica-titulo">Política editorial</h2>
         <p className="page-note">
           As regras completas de curadoria, republicação e retirada estão na
-          política editorial do Vasco News.
+          política editorial do Vasco365.
         </p>
         <a
           className="btn"

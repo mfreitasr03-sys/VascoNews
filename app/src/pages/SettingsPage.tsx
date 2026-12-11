@@ -110,7 +110,7 @@ export function SettingsPage({
       <section className="settings-section" aria-labelledby="app-titulo">
         <h2 id="app-titulo">Aplicativo</h2>
         <p className="page-note">
-          Instale o Vasco News na tela inicial: abre igual a aplicativo e
+          Instale o Vasco365 na tela inicial: abre igual a aplicativo e
           libera as notificações.
         </p>
         <InstallApp variant="settings" />
@@ -190,7 +190,11 @@ export function SettingsPage({
 
       <section className="settings-section" aria-labelledby="sobre-titulo">
         <h2 id="sobre-titulo">Sobre</h2>
-        <img className="about-logo" src="/logo.svg" alt="Vasco News — Portal independente" />
+        <img className="about-logo" src="/logo.svg" alt="Vasco365 — Portal independente" />
+        <p className="page-note">
+          Vasco365 — 365 dias ligado no Vascão. Portal independente, não
+          oficial.
+        </p>
         <p className="page-note">Versão 0.1.0 (Etapa 3).</p>
         <button type="button" className="btn" onClick={() => setShowFaq(true)}>
           Perguntas frequentes

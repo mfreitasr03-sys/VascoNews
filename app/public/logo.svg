@@ -1,29 +1,28 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 460" role="img" aria-label="Vasco News — Portal independente">
-  <title>Vasco News — Portal independente</title>
-  <!-- Logo final (Etapa 3.6c): faixa branca subindo da esquerda para a direita, VASCO NEWS em vermelho, Portal independente. Letras do wordmark em paths (sem dependência de fonte) — o SVG funciona em <img>, favicon e manifest. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 460" role="img" aria-label="Vasco365 — Portal independente">
+  <title>Vasco365 — Portal independente</title>
+  <!-- Logo Vasco365: faixa branca subindo da esquerda para a direita, VASCO365 em vermelho, Portal independente. Letras e números do wordmark em paths (sem dependência de fonte) — o SVG funciona em <img>, favicon e manifest. -->
   <defs>
     <path id="l-v" d="M0 0H30L65 140H35Z M70 0H100L65 140H35Z"/>
     <path id="l-a" d="M20 0H45L30 140H0Z M55 0H80L100 140H70Z M25 88H75V112H25Z"/>
     <path id="l-s" d="M8 0H92V30H8Z M8 0H38V72H8Z M8 55H92V85H8Z M62 55H92V140H62Z M8 110H92V140H8Z"/>
     <path id="l-c" d="M8 0H92V30H8Z M8 0H38V140H8Z M8 110H92V140H8Z"/>
     <path id="l-o" d="M8 0H92V140H8Z M38 30H62V110H38Z" fill-rule="evenodd"/>
-    <path id="l-n" d="M8 0H38V140H8Z M8 0H38L92 140H62Z M62 0H92V140H62Z"/>
-    <path id="l-e" d="M8 0H38V140H8Z M8 0H92V30H8Z M8 55H72V85H8Z M8 110H92V140H8Z"/>
-    <path id="l-w" d="M0 0H26L55 140H29Z M34 0H60L55 140H29Z M40 0H66L95 140H69Z M74 0H100L95 140H69Z"/>
+    <path id="l-3" d="M8 0H92V30H8Z M62 0H92V140H62Z M8 55H92V85H8Z M8 110H92V140H8Z"/>
+    <path id="l-6" d="M8 0H92V30H8Z M8 0H38V140H8Z M8 55H92V85H8Z M62 55H92V140H62Z M8 110H92V140H8Z"/>
+    <path id="l-5" d="M8 0H92V30H8Z M8 0H38V85H8Z M8 55H92V85H8Z M62 55H92V140H62Z M8 110H92V140H8Z"/>
   </defs>
   <rect width="1400" height="460" rx="28" fill="#0b0b0c"/>
   <g transform="translate(700 175) rotate(-14)">
-    <rect x="-620" y="-105" width="1240" height="210" fill="#ffffff"/>
-    <g transform="translate(-554 -70)" fill="#E30613">
+    <rect x="-520" y="-105" width="1040" height="210" fill="#ffffff"/>
+    <g transform="translate(-442 -70)" fill="#E30613">
       <use href="#l-v"/>
       <use href="#l-a" x="112"/>
       <use href="#l-s" x="224"/>
       <use href="#l-c" x="336"/>
       <use href="#l-o" x="448"/>
-      <use href="#l-n" x="672"/>
-      <use href="#l-e" x="784"/>
-      <use href="#l-w" x="896"/>
-      <use href="#l-s" x="1008"/>
+      <use href="#l-3" x="560"/>
+      <use href="#l-6" x="672"/>
+      <use href="#l-5" x="784"/>
     </g>
   </g>
   <text x="700" y="410" text-anchor="middle" font-family="Archivo, Oswald, sans-serif" font-size="36" letter-spacing="14" fill="#f5f5f2">PORTAL INDEPENDENTE</text>

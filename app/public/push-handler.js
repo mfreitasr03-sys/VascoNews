@@ -1,4 +1,4 @@
-// Handlers de Web Push do Vasco News (front das notificações).
+// Handlers de Web Push do Vasco365 (front das notificações).
 //
 // Este arquivo é importado pelo service worker gerado pelo Workbox
 // (vite.config.ts → workbox.importScripts), então roda no mesmo service
@@ -6,7 +6,7 @@
 // service worker disputando escopo.
 //
 // Payload do backend: { title, body, icon, tag, url, data } — título
-// "Vasco News — Mercado da bola" / "Vasco News — Pré-jogo", corpo com a
+// "Vasco365 — Mercado da bola" / "Vasco365 — Pré-jogo", corpo com a
 // chamada real, url = https://vasnoticias.vercel.app/?artigo=<id>.
 // Se o conteúdo do handler mudar, renomear o arquivo (push-handler-v2.js)
 // e atualizar o vite.config.ts: importScripts pode vir do cache HTTP.
@@ -18,7 +18,7 @@ self.addEventListener('push', (event) => {
   } catch {
     payload = { body: event.data ? event.data.text() : '' };
   }
-  const title = payload.title || 'Vasco News';
+  const title = payload.title || 'Vasco365';
   const options = {
     body: payload.body || '',
     icon: payload.icon || '/icon.svg',

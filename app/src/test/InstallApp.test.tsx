@@ -51,7 +51,7 @@ describe('InstallApp — instalar o portal como app', () => {
       name: 'Instalar app',
     });
     expect(
-      screen.getByText('Instale o Vasco News no seu celular'),
+      screen.getByText('Instale o Vasco365 no seu celular'),
     ).toBeInTheDocument();
 
     fireEvent.click(button);
@@ -69,13 +69,13 @@ describe('InstallApp — instalar o portal como app', () => {
     fireInstallPrompt();
     fireEvent.click(screen.getByRole('button', { name: 'Agora não' }));
     expect(
-      screen.queryByText('Instale o Vasco News no seu celular'),
+      screen.queryByText('Instale o Vasco365 no seu celular'),
     ).not.toBeInTheDocument();
     unmount();
 
     render(<InstallApp variant="banner" />);
     expect(
-      screen.queryByText('Instale o Vasco News no seu celular'),
+      screen.queryByText('Instale o Vasco365 no seu celular'),
     ).not.toBeInTheDocument();
   });
 
@@ -84,7 +84,7 @@ describe('InstallApp — instalar o portal como app', () => {
     render(<InstallApp variant="banner" />);
     fireInstallPrompt();
     expect(
-      screen.queryByText('Instale o Vasco News no seu celular'),
+      screen.queryByText('Instale o Vasco365 no seu celular'),
     ).not.toBeInTheDocument();
   });
 
@@ -92,7 +92,7 @@ describe('InstallApp — instalar o portal como app', () => {
     stubStandalone(false);
     render(<InstallApp variant="banner" />);
     expect(
-      screen.queryByText('Instale o Vasco News no seu celular'),
+      screen.queryByText('Instale o Vasco365 no seu celular'),
     ).not.toBeInTheDocument();
   });
 
