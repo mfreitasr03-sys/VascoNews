@@ -37,6 +37,11 @@ export default defineConfig({
       },
       workbox: {
         navigateFallback: '/index.html',
+        // Web Push: handlers de push/notificationclick vivem em
+        // public/push-handler.js e são importados pelo service worker
+        // gerado — mesmo SW do PWA, sem segundo registro disputando
+        // escopo e sem dependência nova.
+        importScripts: ['/push-handler.js'],
         runtimeCaching: [
           {
             // Qualquer origem da API (o app aponta para ela por VITE_API_URL).
