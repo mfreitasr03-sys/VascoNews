@@ -709,6 +709,24 @@ select:focus-visible {
   font-size: 14px;
 }
 
+/* Aviso de notícias novas (3.8f): discreto, no topo da lista, sem
+   empurrar o conteúdo enquanto a pessoa lê. */
+.new-items-banner {
+  display: block;
+  width: calc(100% - 8px);
+  margin: 0 4px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--accent);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: center;
+  cursor: pointer;
+}
+
 .end-of-feed {
   text-align: center;
   color: var(--muted);
