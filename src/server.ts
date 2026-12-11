@@ -85,6 +85,8 @@ export const CACHE_TTL_SECONDS = 60;
 const app = Fastify({ logger: true });
 
 app.addHook('onSend', async (_request, reply, payload) => {
+  void reply.header('X-Vasco365-Disclaimer', DISCLAIMER);
+  // Alias legado (nome antigo do portal), mantido para compatibilidade.
   void reply.header('X-Vasco-News-Disclaimer', DISCLAIMER);
   return payload;
 });

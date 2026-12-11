@@ -6,7 +6,7 @@
 // "Fonte: <nome>" — ex.: "Fonte: ge", "Fonte: X do jornalista Jorge
 // Nicola/Canal do Nicola", "Fonte: NETVASCO". O Netvasco republica
 // conteúdo de outros veículos (e de posts do X); por decisão do
-// Marlon (2026-12-09), o Vasco News só ingere o que ele republica de
+// Marlon (2026-12-09), o Vasco365 só ingere o que ele republica de
 // GE, X, Lance, UOL e Gazeta — e exibe APENAS a fonte primária (o
 // veículo original), nunca "Netvasco".
 //

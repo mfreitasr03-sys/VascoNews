@@ -86,7 +86,7 @@ function pickImage(item: Parser.Item & Record<string, unknown>): string | null {
   return null;
 }
 
-/** Normaliza um item RSS/Atom para o formato de artigo do Vasco News. */
+/** Normaliza um item RSS/Atom para o formato de artigo do Vasco365. */
 export function normalizeRssItem(
   item: Parser.Item & Record<string, unknown>,
   maxExcerptChars: number,

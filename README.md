@@ -1,4 +1,4 @@
-# Vasco News — Etapas 1, 2 e 3: Fundação + Inteligência + App (PWA)
+# Vasco365 — Etapas 1, 2 e 3: Fundação + Inteligência + App (PWA)
 
 Agregador **independente (não oficial)** de notícias, vídeos e redes sobre o
 Vasco da Gama em um único feed rápido e limpo.

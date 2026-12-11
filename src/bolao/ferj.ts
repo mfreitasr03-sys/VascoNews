@@ -47,7 +47,7 @@
 //     que isso perdia resultados). Total: até 8 requisições/dia em
 //     temporada (9 nos dias 1–3, com o mês anterior junto). Fora da
 //     temporada, segue 1/dia — não há jogo para recuperar.
-//   - Leitura leve, com o User-Agent do projeto (VascoNewsBot, que
+//   - Leitura leve, com o User-Agent do projeto (Vasco365Bot, que
 //     se identifica como agregador não-oficial — ver src/robots.ts).
 //   - Sem retries: 403/429/5xx ou falha de rede encerram a rodada
 //     com erro claro (o workflow diário tenta de novo no dia

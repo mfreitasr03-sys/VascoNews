@@ -87,6 +87,7 @@ describe('API (pool mockado, sem banco real)', () => {
     const body = res.json();
     expect(body.articles).toHaveLength(1);
     expect(body.articles[0]).not.toHaveProperty('raw');
+    expect(res.headers['x-vasco365-disclaimer']).toBe(DISCLAIMER);
     expect(res.headers['x-vasco-news-disclaimer']).toBe(DISCLAIMER);
   });
 

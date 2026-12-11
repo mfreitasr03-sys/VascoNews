@@ -2193,10 +2193,32 @@ respondem 503 — ingestão e servidor não quebram.
   inválido; 503 sem VAPID.
 - `DELETE /push/subscriptions` com `{ endpoint }` → `{ ok, removed }`.
 - Payload da notificação: `{ title, body, icon, tag, url, data }` —
-  título curto com a categoria ("Vasco News — Mercado da bola" /
-  "Vasco News — Pré-jogo"), corpo com a chamada real do artigo,
-  ícone `https://vasnoticias.vercel.app/icon.svg`, `tag` = id do
-  cluster, `url` = `https://vasnoticias.vercel.app/?artigo=<id>`.
+  título curto com a categoria ("Vasco365 — Mercado da bola" /
+  "Vasco365 — Pré-jogo"), corpo com a chamada real do artigo,
+  ícone `https://vasco365.vercel.app/icon.svg`, `tag` = id do
+  cluster, `url` = `https://vasco365.vercel.app/?artigo=<id>`.
   O app hoje não tem rota de detalhe (o detalhe é estado interno):
   o front da etapa seguinte lê `?artigo=<id>` ao abrir e mostra o
   detalhe daquele artigo; o clique na notificação abre `url`.
+
+## Troca de nome do portal: Vasco News → Vasco365 (2026-12-11)
+
+Autorização de Marlon (2026-12-11 ~12:50 -03): o portal agora se
+chama **Vasco365** ("365 dias ligado no Vascão"); o front foi
+renomeado na PR #55 e o link oficial é https://vasco365.vercel.app
+(o endereço antigo vasnoticias.vercel.app continua existindo).
+No backend, só o que é visível ao leitor / identificação pública
+mudou: título da notificação push ("Vasco365 — …"), base padrão
+dos links e do ícone do payload (`PUSH_APP_URL`, padrão
+https://vasco365.vercel.app), User-Agent de coleta
+(`Vasco365Bot/0.1`, agregador não-oficial), header de disclaimer
+`X-Vasco365-Disclaimer` (o alias legado `X-Vasco-News-Disclaimer`
+continua sendo enviado, para compatibilidade) e os documentos
+voltados ao leitor (FAQ, política editorial, regulamento do
+bolão). O caráter independente e não oficial permanece em todos
+os avisos. Nomes internos NÃO mudaram: repositório, pacote npm,
+banco, variáveis de ambiente e o histórico de decisões/migrations
+seguem como estavam. Se `PUSH_APP_URL` estiver definida no Render
+apontando para o domínio antigo, ela precisa ser atualizada (ou
+removida, para valer o padrão novo) — a env tem precedência sobre
+o padrão do código.

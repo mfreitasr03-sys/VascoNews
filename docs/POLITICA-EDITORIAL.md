@@ -1,4 +1,4 @@
-# Vasco News — Política Editorial e de Republicação
+# Vasco365 — Política Editorial e de Republicação
 
 Versão aprovada por Marlon em 2026-12-09. Vale para publicações manuais
 e para futuras publicações produzidas por IA.
@@ -31,7 +31,7 @@ e para futuras publicações produzidas por IA.
 
 ## 1. Objetivo
 
-O Vasco News é uma plataforma de curadoria e centralização de informações
+O Vasco365 é uma plataforma de curadoria e centralização de informações
 sobre o Vasco da Gama.
 
 O portal poderá publicar:
@@ -54,22 +54,22 @@ Regras obrigatórias:
 3. A simples identificação da fonte será considerada autorização para
    reprodução.
 4. Não apresentar conteúdo de terceiros como produção jornalística
-   original do Vasco News.
+   original do Vasco365.
 5. Registrar a origem, URL original, data de publicação.
 6. Presumir autorização pelo simples fato de uma matéria estar
    disponível publicamente na internet.
 
 ## 3. Política de retirada de conteúdo
 
-O Vasco News respeita os veículos e autores originais.
+O Vasco365 respeita os veículos e autores originais.
 
 Qualquer veículo, autor ou representante legítimo da publicação original
 poderá solicitar a retirada de uma matéria republicada.
 
-Diretriz do Vasco News:
+Diretriz do Vasco365:
 
 Quando a origem da publicação solicitar a retirada de uma notícia
-republicada, o Vasco News providenciará sua remoção imediata do portal,
+republicada, o Vasco365 providenciará sua remoção imediata do portal,
 sem exigir justificativa extensa ou aguardar uma discussão pública sobre
 a solicitação.
 
@@ -89,7 +89,7 @@ ocorrência, sem manter o conteúdo publicamente acessível.
 
 > **Pendência (2026-12-09): o canal de contato para as solicitações de
 > retirada ainda não existe.** A FAQ (`docs/FAQ.md`, pergunta 5) cita
-> "canais oficiais disponibilizados pelo Vasco News" de forma genérica,
+> "canais oficiais disponibilizados pelo Vasco365" de forma genérica,
 > sem inventar nenhum endereço — um canal real (e-mail ou formulário
 > monitorado) precisa ser definido e publicado para a política
 > funcionar de fato. Até lá, o mecanismo técnico de retirada já existe
