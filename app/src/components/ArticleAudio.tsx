@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   GREETING,
+  listPortugueseVoices,
   pickPortugueseVoice,
   speechAvailable,
   splitIntoChunks,
@@ -20,6 +21,27 @@ type AudioState = 'idle' | 'playing' | 'paused';
 
 const RATES = [1, 1.5, 2] as const;
 
+// Voz escolhida no seletor fica salva no aparelho. A qualidade da voz é
+// a do sistema — o seletor só deixa escolher entre as vozes em
+// português já instaladas (melhoria grátis; voz neural paga é evolução
+// futura, quando houver receita).
+const VOICE_STORAGE_KEY = 'vasco-news-voice-uri';
+
+function loadSavedVoiceURI(): string | null {
+  try {
+    return window.localStorage.getItem(VOICE_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function voiceLabel(voice: SpeechSynthesisVoice): string {
+  const name = voice.name.replace(/^google\s+/i, '').trim() || voice.name;
+  return voice.lang.toLowerCase().startsWith('pt-br')
+    ? name
+    : `${name} (${voice.lang})`;
+}
+
 export function ArticleAudio({
   title,
   text,
@@ -30,10 +52,13 @@ export function ArticleAudio({
   const [available, setAvailable] = useState<boolean | null>(null);
   const [state, setState] = useState<AudioState>('idle');
   const [rate, setRate] = useState<number>(1);
+  const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [voiceURI, setVoiceURI] = useState<string | null>(loadSavedVoiceURI);
 
   const chunksRef = useRef<string[]>([]);
   const indexRef = useRef(0);
   const rateRef = useRef(1);
+  const voiceURIRef = useRef(voiceURI);
   const generationRef = useRef(0);
 
   // Disponibilidade: precisa de speechSynthesis E de uma voz em
@@ -47,18 +72,20 @@ export function ArticleAudio({
     }
     const synth = window.speechSynthesis;
     const check = () => {
-      const voices = synth.getVoices();
-      if (voices.length === 0) return; // ainda carregando
-      setAvailable(pickPortugueseVoice(voices) !== null);
+      const all = synth.getVoices();
+      if (all.length === 0) return; // ainda carregando
+      setVoices(listPortugueseVoices(all));
+      setAvailable(pickPortugueseVoice(all) !== null);
     };
     check();
     synth.addEventListener?.('voiceschanged', check);
     const timer = window.setTimeout(() => {
-      setAvailable((prev) =>
-        prev === null
-          ? pickPortugueseVoice(synth.getVoices()) !== null
-          : prev,
-      );
+      setAvailable((prev) => {
+        if (prev !== null) return prev;
+        const all = synth.getVoices();
+        setVoices(listPortugueseVoices(all));
+        return pickPortugueseVoice(all) !== null;
+      });
     }, 1500);
     return () => {
       synth.removeEventListener?.('voiceschanged', check);
@@ -79,7 +106,10 @@ export function ArticleAudio({
     const utterance = new SpeechSynthesisUtterance(chunk);
     utterance.lang = 'pt-BR';
     utterance.rate = rateRef.current;
-    const voice = pickPortugueseVoice(synth.getVoices());
+    const all = synth.getVoices();
+    const voice =
+      all.find((v) => v.voiceURI === voiceURIRef.current) ??
+      pickPortugueseVoice(all);
     if (voice) utterance.voice = voice;
     utterance.onend = () => {
       if (generationRef.current !== generation) return;
@@ -146,6 +176,22 @@ export function ArticleAudio({
     if (state === 'paused') window.speechSynthesis.pause();
   };
 
+  const changeVoice = (uri: string) => {
+    setVoiceURI(uri);
+    voiceURIRef.current = uri;
+    try {
+      window.localStorage.setItem(VOICE_STORAGE_KEY, uri);
+    } catch {
+      // Sem persistência, vale só nesta leitura.
+    }
+    if (state === 'idle') return;
+    // Trocar a voz durante a leitura reinicia o trecho atual nela.
+    generationRef.current += 1;
+    window.speechSynthesis.cancel();
+    speakFrom(indexRef.current);
+    if (state === 'paused') window.speechSynthesis.pause();
+  };
+
   if (available === false) {
     return (
       <p className="article-full-note">Áudio indisponível neste aparelho.</p>
@@ -197,6 +243,25 @@ export function ArticleAudio({
           </button>
         ))}
       </div>
+      {voices.length > 1 ? (
+        <label className="article-audio-voice">
+          Voz
+          <select
+            aria-label="Voz da leitura"
+            value={
+              voices.find((v) => v.voiceURI === voiceURI)?.voiceURI ??
+              voices[0].voiceURI
+            }
+            onChange={(event) => changeVoice(event.target.value)}
+          >
+            {voices.map((voice) => (
+              <option key={voice.voiceURI} value={voice.voiceURI}>
+                {voiceLabel(voice)}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
     </div>
   );
 }
