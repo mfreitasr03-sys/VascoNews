@@ -36,6 +36,7 @@ import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
 import { loadConfig } from '../config.js';
 import { getPool, closePool } from '../db.js';
+import { withDeadlockRetry } from '../db-retry.js';
 
 export interface RetentionResult {
   cutoff: string;
@@ -71,6 +72,17 @@ const OLD_ARTICLES = `IN (
  * objeto com query/connect no mesmo formato serve.
  */
 export async function runRetention(
+  pool: pg.Pool,
+  days: number,
+): Promise<RetentionResult> {
+  // A transação de deletes pode fechar ciclo de locks com a
+  // ingestão inserindo (FKs) em paralelo: deadlock aborta a
+  // transação inteira, repetir é idempotente (delete do que já
+  // saiu apaga 0). Ver src/db-retry.ts.
+  return withDeadlockRetry(() => runRetentionOnce(pool, days));
+}
+
+async function runRetentionOnce(
   pool: pg.Pool,
   days: number,
 ): Promise<RetentionResult> {

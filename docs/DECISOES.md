@@ -2346,3 +2346,41 @@ robots.txt que nomeie o bot antigo (`VascoNewsBot`) não casa mais
 com o `Vasco365Bot` — inerente à troca de identidade, regras `*`
 seguem respeitadas; o skip explícito do `youtube-feeds-live` em 403
 segue como está (404/vazio/parse continuam falhando).
+
+## Deadlocks residuais sob carga paralela (2026-12-11)
+
+Follow-up das auditorias da PR #60, pedido do Marlon ("quero"
+resolver): sob carga paralela extrema, três sintomas da mesma
+família — a apuração do bolão esgotou o retry antigo (3
+tentativas, espera fixa de 100/200 ms, PR #58) e morreu com
+`deadlock detected`; o hook do `fulltext` teve deadlock em
+`storeArticle`/`createSingletonCluster`, sem retry nenhum; o
+ranking do bolão respondeu 500 uma vez (leitura pura, deadlock
+transitório vazando como erro).
+
+Correção: helper compartilhado `src/db-retry.ts`
+(`withDeadlockRetry` / `queryWithDeadlockRetry`) — só repete
+40P01/40001, com backoff exponencial e jitter total (as vítimas
+não repetem juntas na mesma ordem, que era o modo de esgotar o
+retry antigo), 8 tentativas por padrão. Qualquer outro erro
+propaga na primeira tentativa: 23505 continua sendo duplicata na
+ingestão, nada é mascarado. A unidade repetida é sempre atômica
+e idempotente (rollback inteiro da vítima): transação completa
+na apuração (`scoreBolaoMatch`), na retenção (`runRetention`) e
+na rodada de clustering da inteligência (`runClustering`, que
+apaga/reinsere `article_clusters` — a outra ponta do ciclo com a
+ingestão); statement autocommit um a um na escrita da ingestão
+(`storeArticle`, `createSingletonCluster(s)`, `storeVideo`);
+leitura pura no ranking (tentativas curtas, caminho público).
+
+Ordem de locks investigada: não há inversão corrigível num ponto
+único — os ciclos nascem de transações legítimas tocando as
+mesmas tabelas com FK em ordens diferentes por natureza (ingestão
+insere artigo→categoria→cluster; retenção apaga
+scores→categorias→vínculos→artigos; inteligência apaga vínculos e
+reinsere). A rede de segurança é o retry com jitter; a ordem
+interna de cada caminho já é consistente consigo mesma.
+Comportamento externo inalterado: mesmas respostas, mesmos
+registros, nenhuma duplicação. Coberto por
+`test/db-retry.test.ts` (unidade + deadlock real em ordem
+inversa no Postgres).

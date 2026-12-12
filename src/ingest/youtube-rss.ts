@@ -31,6 +31,7 @@ import { truncateExcerpt } from './rss.js';
 import { normalizeTitle } from './dedup.js';
 import { retentionCutoff } from './retention.js';
 import { isVideoTakenDown } from './takedowns.js';
+import { queryWithDeadlockRetry } from '../db-retry.js';
 import { youtubeFeedUrl, type YoutubeChannel } from './youtube-channels.js';
 
 export interface NormalizedVideo {
@@ -337,7 +338,8 @@ export async function storeVideo(
   }
   let inserted;
   try {
-    inserted = await pool.query<{ id: string }>(
+    inserted = await queryWithDeadlockRetry<{ id: string }>(
+      pool,
       `INSERT INTO videos
          (video_id, channel_id, channel_slug, channel_name, title,
           description, thumbnail_url, url, published_at)

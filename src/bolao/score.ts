@@ -76,6 +76,7 @@
 // listas públicas).
 
 import type pg from 'pg';
+import { withDeadlockRetry } from '../db-retry.js';
 
 export const BOLAO_POINTS_EXACT = 10;
 export const BOLAO_POINTS_WINNER = 3;
@@ -188,19 +189,13 @@ export async function scoreBolaoMatch(
   // sofreu ROLLBACK inteiro, então repetir é seguro e idempotente.
   // Observado na suíte completa em paralelo (2026-12-11, teste (d)
   // do bolao-b4-followup); em produção a apuração roda no sync, onde
-  // um deadlock sem retry perderia a rodada.
-  let lastErr: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      return await scoreBolaoMatchOnce(pool, matchId, now, options);
-    } catch (err) {
-      const code = (err as { code?: unknown } | null | undefined)?.code;
-      if (code !== '40P01' && code !== '40001') throw err;
-      lastErr = err;
-      await new Promise((resolve) => setTimeout(resolve, 100 * (attempt + 1)));
-    }
-  }
-  throw lastErr;
+  // um deadlock sem retry perderia a rodada. O retry original
+  // (PR #58: 3 tentativas, espera fixa) se esgotou sob carga
+  // paralela extrema (auditoria da PR #60, teste (e) do
+  // bolao-b4-followup) — agora usa o helper compartilhado
+  // (src/db-retry.ts): mais tentativas, backoff exponencial com
+  // jitter, para as vítimas não repetirem juntas na mesma ordem.
+  return withDeadlockRetry(() => scoreBolaoMatchOnce(pool, matchId, now, options));
 }
 
 async function scoreBolaoMatchOnce(
