@@ -13,7 +13,11 @@
 //   (c) leitura pública agrupada chegando/saindo, fechadas primeiro
 //       e depois por atualização; inativa não aparece;
 //   (d) escrita sem token / token errado recusada (401), com token
-//       cria/edita/desativa; desativar some da leitura pública.
+//       cria/edita/desativa; desativar some da leitura pública;
+//   (d2) sem INGEST_TOKEN no ambiente, a curadoria responde 503;
+//   (d3) article_id inexistente responde 400 e não grava;
+//   (a5) edições simultâneas serializam (FOR UPDATE): só uma das
+//       duas edições que juntas montariam combinação inválida grava.
 //
 // Jogadores dos testes são fictícios e marcados (prefixo
 // "RadarTeste") — nenhum jogador real é inventado no seed; as linhas
@@ -339,5 +343,106 @@ describe.skipIf(!dbAvailable)('mercado — integração com Postgres e rotas', (
         .json()
         .chegando.some((m: { id: string }) => m.id === movimentacao.id),
     ).toBe(false);
+  });
+
+  it('(d2) sem INGEST_TOKEN no ambiente, a curadoria responde 503', async () => {
+    // requireAdminToken lê o ambiente a cada pedido: remover a env
+    // desliga a escrita com 503 (mesmo apresentando um token), sem
+    // derrubar a leitura pública. A env é restaurada no finally —
+    // outros arquivos de teste compartilham o processo/banco.
+    const prev = process.env.INGEST_TOKEN;
+    delete process.env.INGEST_TOKEN;
+    try {
+      const escrita = await app.inject({
+        method: 'POST',
+        url: '/admin/mercado',
+        headers: { 'x-ingest-token': ADMIN_TOKEN },
+        payload: {
+          player_name: `${MARK} SemTokenConfigurado`,
+          direction: 'chegando',
+          status: 'sondado',
+        },
+      });
+      expect(escrita.statusCode).toBe(503);
+
+      const listaAdmin = await app.inject({
+        method: 'GET',
+        url: '/admin/mercado',
+        headers: { 'x-ingest-token': ADMIN_TOKEN },
+      });
+      expect(listaAdmin.statusCode).toBe(503);
+
+      const publico = await app.inject({ method: 'GET', url: '/mercado' });
+      expect(publico.statusCode).toBe(200);
+    } finally {
+      if (prev === undefined) delete process.env.INGEST_TOKEN;
+      else process.env.INGEST_TOKEN = prev;
+    }
+
+    // Nada foi gravado durante o 503.
+    const admin = await listAdminMercado(pool);
+    expect(admin.some((m) => m.player_name === `${MARK} SemTokenConfigurado`)).toBe(false);
+  });
+
+  it('(d3) article_id inexistente responde 400 e não grava', async () => {
+    const criado = await app.inject({
+      method: 'POST',
+      url: '/admin/mercado',
+      headers: { 'x-ingest-token': ADMIN_TOKEN },
+      payload: {
+        player_name: `${MARK} ArtigoInexistente`,
+        direction: 'chegando',
+        status: 'sondado',
+        article_id: randomUUID(),
+      },
+    });
+    expect(criado.statusCode).toBe(400);
+    expect(criado.json().error).toMatch(/article_id/);
+
+    const admin = await listAdminMercado(pool);
+    expect(admin.some((m) => m.player_name === `${MARK} ArtigoInexistente`)).toBe(false);
+
+    // Na edição também: 400 e a linha fica como estava.
+    const mov = await make('EditarArtigoInexistente', 'chegando', 'negociando');
+    const editado = await app.inject({
+      method: 'POST',
+      url: `/admin/mercado/${mov.id}`,
+      headers: { 'x-ingest-token': ADMIN_TOKEN },
+      payload: { article_id: randomUUID() },
+    });
+    expect(editado.statusCode).toBe(400);
+
+    const depois = (await listAdminMercado(pool)).find((m) => m.id === mov.id);
+    expect(depois?.article_id).toBeNull();
+    expect(depois?.status).toBe('negociando');
+  });
+
+  it('(a5) edições simultâneas serializam: só uma grava, combinação final válida', async () => {
+    // Cada edição é válida contra o estado inicial (chegando/
+    // negociando), mas as duas juntas montariam saindo+contratado
+    // (inválido). Com a trava de linha (FOR UPDATE), a segunda relê
+    // o estado já editado e é recusada pela validação — exatamente
+    // uma grava, a outra recebe ok:false, e o estado final é uma
+    // combinação válida (nunca um erro de CHECK vazando).
+    const mov = await make('Concorrencia', 'chegando', 'negociando');
+
+    const [a, b] = await Promise.all([
+      updateMovimentacao(pool, mov.id, { direction: 'saindo' }),
+      updateMovimentacao(pool, mov.id, { status: 'contratado' }),
+    ]);
+
+    const oks = [a, b].filter((r) => r.ok);
+    const recusadas = [a, b].filter((r) => !r.ok);
+    expect(oks).toHaveLength(1);
+    expect(recusadas).toHaveLength(1);
+
+    const final = (await listAdminMercado(pool)).find((m) => m.id === mov.id);
+    expect(final).toBeDefined();
+    expect(isValidStatusForDirection(final!.direction, final!.status)).toBe(true);
+    // O estado final é exatamente o de uma das duas edições.
+    expect(
+      (final!.direction === 'saindo' && final!.status === 'negociando') ||
+        (final!.direction === 'chegando' && final!.status === 'contratado'),
+    ).toBe(true);
   });
 });

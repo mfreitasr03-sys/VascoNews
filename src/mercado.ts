@@ -355,44 +355,65 @@ export type UpdateResult =
  * Edição parcial da curadoria. Confere a combinação status × direção
  * do RESULTADO mesclado (o patch pode mudar só um dos dois) antes de
  * gravar — combinação inválida não grava nada.
+ *
+ * Leitura + validação + escrita rodam numa transação com
+ * SELECT ... FOR UPDATE: edições simultâneas da mesma movimentação
+ * serializam na linha, então a segunda relê o estado já editado e a
+ * validação do resultado mesclado enxerga a edição anterior (sem a
+ * trava, duas edições válidas isoladas — ex.: uma muda a direção,
+ * outra muda o status — poderiam se intercalar e montar uma
+ * combinação inválida, recusada só pelo CHECK, ou perder uma
+ * atualização). Comportamento externo inalterado.
  */
 export async function updateMovimentacao(
   pool: pg.Pool,
   id: string,
   patch: MercadoPatch,
 ): Promise<UpdateResult> {
-  const { rows: existing } = await pool.query<MercadoRow>(
-    `SELECT ${COLUMNS} FROM mercado_movimentacoes WHERE id = $1`,
-    [id],
-  );
-  if (existing.length === 0) {
-    return { ok: false, error: 'movimentacao nao encontrada', notFound: true };
-  }
-  const current = toMovimentacao(existing[0]);
-  const direction = patch.direction ?? current.direction;
-  const status = patch.status ?? current.status;
-  if (!isValidStatusForDirection(direction, status)) {
-    return {
-      ok: false,
-      error: `status '${status}' nao vale para direction '${direction}' (validos: ${STATUSES_BY_DIRECTION[direction].join(', ')})`,
-    };
-  }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: existing } = await client.query<MercadoRow>(
+      `SELECT ${COLUMNS} FROM mercado_movimentacoes WHERE id = $1 FOR UPDATE`,
+      [id],
+    );
+    if (existing.length === 0) {
+      await client.query('ROLLBACK');
+      return { ok: false, error: 'movimentacao nao encontrada', notFound: true };
+    }
+    const current = toMovimentacao(existing[0]);
+    const direction = patch.direction ?? current.direction;
+    const status = patch.status ?? current.status;
+    if (!isValidStatusForDirection(direction, status)) {
+      await client.query('ROLLBACK');
+      return {
+        ok: false,
+        error: `status '${status}' nao vale para direction '${direction}' (validos: ${STATUSES_BY_DIRECTION[direction].join(', ')})`,
+      };
+    }
 
-  const fields: string[] = [];
-  const values: unknown[] = [];
-  for (const [field, value] of Object.entries(patch)) {
-    values.push(value);
-    fields.push(`${field} = $${values.length}`);
+    const fields: string[] = [];
+    const values: unknown[] = [];
+    for (const [field, value] of Object.entries(patch)) {
+      values.push(value);
+      fields.push(`${field} = $${values.length}`);
+    }
+    values.push(id);
+    const { rows } = await client.query<MercadoRow>(
+      `UPDATE mercado_movimentacoes
+          SET ${fields.length > 0 ? `${fields.join(', ')}, ` : ''}updated_at = now()
+        WHERE id = $${values.length}
+        RETURNING ${COLUMNS}`,
+      values,
+    );
+    await client.query('COMMIT');
+    return { ok: true, movimentacao: toMovimentacao(rows[0]) };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
   }
-  values.push(id);
-  const { rows } = await pool.query<MercadoRow>(
-    `UPDATE mercado_movimentacoes
-        SET ${fields.length > 0 ? `${fields.join(', ')}, ` : ''}updated_at = now()
-      WHERE id = $${values.length}
-      RETURNING ${COLUMNS}`,
-    values,
-  );
-  return { ok: true, movimentacao: toMovimentacao(rows[0]) };
 }
 
 /** Desativar/ativar: inativa some da leitura pública, sem apagar. */
