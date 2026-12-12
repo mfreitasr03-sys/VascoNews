@@ -2384,3 +2384,55 @@ Comportamento externo inalterado: mesmas respostas, mesmos
 registros, nenhuma duplicação. Coberto por
 `test/db-retry.test.ts` (unidade + deadlock real em ordem
 inversa no Postgres).
+
+## Baixos riscos residuais das auditorias da PR #61 (2026-12-12)
+
+Pedido do Marlon ("agora resolva os baixos riscos junto com
+auditoria. Imediatamente"): os achados não-bloqueantes das duas
+auditorias da PR #61, resolvidos sem mudar comportamento externo.
+
+- **Leituras vizinhas com retry de deadlock**: `findSimilarInWindow`
+  e o contexto da rodada (`loadDbContext`, `updateSourceStatus`) em
+  `src/ingest/run.ts`; `isArticleTakenDown`/`isVideoTakenDown` e os
+  demais statements de `src/ingest/takedowns.ts` (o fail-open
+  documentado continua, só depois de esgotar as tentativas);
+  pré-checagens do `storeVideo` (`hasSameTitleVideo` e mesmo
+  `video_id`) em `src/ingest/youtube-rss.ts`; leitura inicial do
+  `classifyAll` e os statements de `src/intelligence/store.ts`.
+  Leituras usam tentativas curtas (`READ_DEADLOCK_RETRY_OPTIONS`,
+  5 tentativas, mesmo padrão do ranking); escritas usam o padrão
+  do helper. Unidade de repetição: statement autocommit um a um —
+  a rodada de classificação NÃO repete inteira (chamaria o LLM de
+  novo, com custo); as escritas dela são upserts idempotentes e a
+  substituição de categorias já era delete+insert sem transação
+  (cada statement repete sozinho; nada parcial novo). As leituras
+  iniciais do clustering ficam sem retry próprio de propósito:
+  estão dentro da repetição da rodada inteira (`runClustering`).
+  Só 40P01/40001 repetem; erro real propaga na primeira tentativa.
+- **Statements crus dos testes de integração**: todo `pool.query`
+  direto dos arquivos de teste de integração virou
+  `queryWithDeadlockRetry(pool, ...)` — `pool.query` é sempre
+  autocommit, então repetir o statement é seguro e não mascara
+  falha de produto (asserção nenhuma mudou; erro que não é
+  deadlock, ex.: 23505 esperado, propaga igual). Transações
+  explícitas via `client.query` ficaram intocadas, como manda o
+  helper. Era a família do INSERT cru do `bolao-b0` que morreu por
+  deadlock numa rodada da base na auditoria da #61.
+- **Probe dos testes sem credencial**: o aviso "Postgres
+  indisponivel" de todos os arquivos de integração imprimia
+  `String(err)`; agora imprime só o código do erro
+  (`safeConnectionErrorDetail`, mesmo padrão do `global-setup` da
+  PR #60) — URL/senha nunca aparecem, mesmo se o driver um dia
+  incluir a connection string na mensagem. Os `String(err)`
+  restantes nos testes são comparações internas (corrida de DDL
+  conhecida), nunca impressos.
+- **Tabela do teste de deadlock real**: `deadlock_retry_probe`
+  compartilhada ficava no banco de teste (só as linhas eram
+  limpas). Agora o nome é único por rodada
+  (`deadlock_retry_probe_<pid>_<aleatório>`) e o `afterAll` dá
+  DROP — sem resíduo e sem derrubar rodada paralela no mesmo
+  banco.
+
+Coberto por testes novos em `test/db-retry.test.ts` (leituras
+vizinhas repetem em deadlock com pool falso; fail-open do takedown
+preservado após esgotar; `classifyAll` repete só a leitura).

@@ -30,6 +30,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
+import { queryWithDeadlockRetry } from '../src/db-retry.js';
+import { safeConnectionErrorDetail } from './global-setup.js';
 import { upsertScore } from '../src/intelligence/store.js';
 import { contentHash } from '../src/intelligence/relevance.js';
 import { loadIntelligenceConfig } from '../src/intelligence/config.js';
@@ -53,10 +55,10 @@ const DATABASE_URL =
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`fulltext.test: Postgres indisponivel (${String(err)}); testes de integracao pulados`);
+    console.warn(`fulltext.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes de integracao pulados`);
     return false;
   } finally {
     await pool.end();
@@ -220,8 +222,8 @@ describe.skipIf(!dbAvailable)('materia completa (Postgres real)', () => {
     pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
     // Migration 009 aplicada 2×: a 2ª é no-op (idempotência).
     const sql009 = readMigration('009_materia_completa_art46.sql');
-    await pool.query(sql009);
-    await pool.query(sql009);
+    await queryWithDeadlockRetry(pool, sql009);
+    await queryWithDeadlockRetry(pool, sql009);
 
     const { default: serverApp } = await import('../src/server.js');
     app = serverApp;
@@ -231,7 +233,7 @@ describe.skipIf(!dbAvailable)('materia completa (Postgres real)', () => {
     // migrate-only não tem fontes — a versão anterior exigia
     // ">= 1 fonte no banco").
     const sourceSlug = `teste-fulltext-${stamp}`;
-    const { rows: srcs } = await pool.query<{ id: string; slug: string }>(
+    const { rows: srcs } = await queryWithDeadlockRetry<{ id: string; slug: string }>(pool,
       `INSERT INTO sources (slug, name, type, feed_url, site_url, active)
        VALUES ($1, 'Fonte de teste fulltext', 'rss',
                'https://exemplo-teste.invalid/feed/', 'https://exemplo-teste.invalid/', false)
@@ -241,7 +243,7 @@ describe.skipIf(!dbAvailable)('materia completa (Postgres real)', () => {
     const source = srcs[0];
     sourceId = source.id;
     const intel = loadIntelligenceConfig();
-    const { rows: cats } = await pool.query<{ id: string; slug: string }>('SELECT id, slug FROM categories');
+    const { rows: cats } = await queryWithDeadlockRetry<{ id: string; slug: string }>(pool, 'SELECT id, slug FROM categories');
     const ctx = {
       pool,
       categoryIds: new Map(cats.map((r) => [r.slug, r.id])),
@@ -307,7 +309,7 @@ describe.skipIf(!dbAvailable)('materia completa (Postgres real)', () => {
     });
     if (resLow.status !== 'inserted') throw new Error(`artigo low nao inserido: ${resLow.status}`);
 
-    const { rows } = await pool.query<{ id: string; url: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ id: string; url: string }>(pool,
       'SELECT id, url FROM articles WHERE url = ANY($1::text[])',
       [[urlOk, urlFail, urlTaken, urlLow]],
     );
@@ -331,16 +333,16 @@ describe.skipIf(!dbAvailable)('materia completa (Postgres real)', () => {
   });
 
   afterAll(async () => {
-    await pool.query('DELETE FROM articles WHERE id = ANY($1::uuid[])', [
+    await queryWithDeadlockRetry(pool, 'DELETE FROM articles WHERE id = ANY($1::uuid[])', [
       [idOk, idFail, idTaken, idLow].filter(Boolean),
     ]);
-    await pool.query("DELETE FROM content_takedowns WHERE requested_by LIKE 'teste-fulltext%'");
-    if (sourceId) await pool.query('DELETE FROM sources WHERE id = $1', [sourceId]);
+    await queryWithDeadlockRetry(pool, "DELETE FROM content_takedowns WHERE requested_by LIKE 'teste-fulltext%'");
+    if (sourceId) await queryWithDeadlockRetry(pool, 'DELETE FROM sources WHERE id = $1', [sourceId]);
     await pool.end();
   });
 
   it('migration 009 criou as colunas de coleta e trocou o CHECK da base', async () => {
-    const cols = await pool.query<{ column_name: string }>(
+    const cols = await queryWithDeadlockRetry<{ column_name: string }>(pool,
       `SELECT column_name FROM information_schema.columns
         WHERE table_name = 'articles'
           AND column_name IN ('fulltext_status', 'fulltext_attempted_at')`,
@@ -350,13 +352,13 @@ describe.skipIf(!dbAvailable)('materia completa (Postgres real)', () => {
       'fulltext_status',
     ]);
     // Nenhum CHECK da tabela menciona mais o valor antigo.
-    const oldChecks = await pool.query<{ n: string }>(
+    const oldChecks = await queryWithDeadlockRetry<{ n: string }>(pool,
       `SELECT COUNT(*) AS n FROM pg_constraint
         WHERE conrelid = 'articles'::regclass AND contype = 'c'
           AND pg_get_constraintdef(oid) LIKE '%sem_autorizacao_presuncao_publica%'`,
     );
     expect(Number(oldChecks.rows[0].n)).toBe(0);
-    const newCheck = await pool.query<{ n: string }>(
+    const newCheck = await queryWithDeadlockRetry<{ n: string }>(pool,
       `SELECT COUNT(*) AS n FROM pg_constraint
         WHERE conname = 'articles_republication_basis_chk'`,
     );
@@ -365,7 +367,7 @@ describe.skipIf(!dbAvailable)('materia completa (Postgres real)', () => {
 
   it('CHECK rejeita a base antiga e aceita excecao_art46', async () => {
     await expect(
-      pool.query(
+      queryWithDeadlockRetry(pool,
         `INSERT INTO articles (source_id, url, url_hash, title, excerpt, title_norm, published_at,
            republication_basis, republicado_integral)
          VALUES ($3, $1, $2, 'x', 'y', 'x', now(),
@@ -373,23 +375,23 @@ describe.skipIf(!dbAvailable)('materia completa (Postgres real)', () => {
         [`https://exemplo.com/fulltext-check-${stamp}`, urlHash(`https://exemplo.com/fulltext-check-${stamp}`), sourceId],
       ),
     ).rejects.toThrow(/check constraint/i);
-    const { rows } = await pool.query<{ id: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO articles (source_id, url, url_hash, title, excerpt, title_norm, published_at,
          republication_basis, republicado_integral, full_text)
        VALUES ($3, $1, $2, 'x', 'y', 'x', now(),
          'excecao_art46', true, 'Texto de teste.') RETURNING id`,
       [`https://exemplo.com/fulltext-check-ok-${stamp}`, urlHash(`https://exemplo.com/fulltext-check-ok-${stamp}`), sourceId],
     );
-    await pool.query('DELETE FROM articles WHERE id = $1', [rows[0].id]);
+    await queryWithDeadlockRetry(pool, 'DELETE FROM articles WHERE id = $1', [rows[0].id]);
   });
 
   it('storeArticle gravou o autor do RSS em original_author', async () => {
-    const { rows } = await pool.query<{ original_author: string | null }>(
+    const { rows } = await queryWithDeadlockRetry<{ original_author: string | null }>(pool,
       'SELECT original_author FROM articles WHERE id = $1',
       [idOk],
     );
     expect(rows[0].original_author).toBe('Autora do RSS');
-    const { rows: rowsFail } = await pool.query<{ original_author: string | null }>(
+    const { rows: rowsFail } = await queryWithDeadlockRetry<{ original_author: string | null }>(pool,
       'SELECT original_author FROM articles WHERE id = $1',
       [idFail],
     );
@@ -416,13 +418,13 @@ describe.skipIf(!dbAvailable)('materia completa (Postgres real)', () => {
     expect(stats.failed).toBe(1);
     expect(stats.skippedTakedown).toBe(1);
 
-    const { rows: okRows } = await pool.query<{
+    const { rows: okRows } = await queryWithDeadlockRetry<{
       full_text: string | null;
       original_author: string | null;
       republication_basis: string | null;
       republicado_integral: boolean;
       fulltext_status: string | null;
-    }>(
+    }>(pool,
       `SELECT full_text, original_author, republication_basis, republicado_integral, fulltext_status
          FROM articles WHERE id = $1`,
       [idOk],
@@ -434,11 +436,11 @@ describe.skipIf(!dbAvailable)('materia completa (Postgres real)', () => {
     expect(okRows[0].original_author).toBe('Autora do RSS');
     expect(okRows[0].fulltext_status).toBe('ok');
 
-    const { rows: failRows } = await pool.query<{
+    const { rows: failRows } = await queryWithDeadlockRetry<{
       full_text: string | null;
       republicado_integral: boolean;
       fulltext_status: string | null;
-    }>(
+    }>(pool,
       `SELECT full_text, republicado_integral, fulltext_status FROM articles WHERE id = $1`,
       [idFail],
     );
@@ -446,11 +448,11 @@ describe.skipIf(!dbAvailable)('materia completa (Postgres real)', () => {
     expect(failRows[0].republicado_integral).toBe(false);
     expect(failRows[0].fulltext_status).toBe('failed');
 
-    const { rows: takenRows } = await pool.query<{
+    const { rows: takenRows } = await queryWithDeadlockRetry<{
       full_text: string | null;
       republicado_integral: boolean;
       fulltext_status: string | null;
-    }>(
+    }>(pool,
       `SELECT full_text, republicado_integral, fulltext_status FROM articles WHERE id = $1`,
       [idTaken],
     );
@@ -459,10 +461,10 @@ describe.skipIf(!dbAvailable)('materia completa (Postgres real)', () => {
     expect(takenRows[0].fulltext_status).toBe('skipped_takedown');
     expect(calledUrls).not.toContain(urlTaken);
 
-    const { rows: lowRows } = await pool.query<{
+    const { rows: lowRows } = await queryWithDeadlockRetry<{
       full_text: string | null;
       fulltext_status: string | null;
-    }>(`SELECT full_text, fulltext_status FROM articles WHERE id = $1`, [idLow]);
+    }>(pool, `SELECT full_text, fulltext_status FROM articles WHERE id = $1`, [idLow]);
     expect(lowRows[0].full_text).toBeNull();
     expect(lowRows[0].fulltext_status).toBeNull();
     expect(calledUrls).not.toContain(urlLow);

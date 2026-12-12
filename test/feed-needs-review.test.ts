@@ -20,6 +20,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
+import { queryWithDeadlockRetry } from '../src/db-retry.js';
+import { safeConnectionErrorDetail } from './global-setup.js';
 import { upsertScore } from '../src/intelligence/store.js';
 
 const DATABASE_URL =
@@ -28,10 +30,10 @@ const DATABASE_URL =
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`feed-needs-review.test: Postgres indisponivel (${String(err)}); testes pulados`);
+    console.warn(`feed-needs-review.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes pulados`);
     return false;
   } finally {
     await pool.end();
@@ -58,7 +60,7 @@ describe.skipIf(!dbAvailable)('GET /feed sem needs_review (Postgres real + HTTP)
     title: string,
     publishedAt: Date,
   ): Promise<string> {
-    const { rows } = await pool.query<{ id: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO articles
          (source_id, url, url_hash, title, excerpt, title_norm, published_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
@@ -91,7 +93,7 @@ describe.skipIf(!dbAvailable)('GET /feed sem needs_review (Postgres real + HTTP)
   beforeAll(async () => {
     pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
     for (const file of ['003_needs_review.sql', '004_ingest_lock.sql']) {
-      await pool.query(
+      await queryWithDeadlockRetry(pool,
         readFileSync(path.resolve(process.cwd(), 'db', 'migrations', file), 'utf8'),
       );
     }
@@ -105,7 +107,7 @@ describe.skipIf(!dbAvailable)('GET /feed sem needs_review (Postgres real + HTTP)
     const stamp = Date.now();
     const mkSource = async (n: number) => {
       const slug = `teste-feed-nr-${n}-${stamp}`;
-      const { rows } = await pool.query<{ id: string; slug: string }>(
+      const { rows } = await queryWithDeadlockRetry<{ id: string; slug: string }>(pool,
         `INSERT INTO sources (slug, name, type, feed_url, site_url, active)
          VALUES ($1, $2, 'rss', 'https://exemplo-teste.invalid/feed/',
                  'https://exemplo-teste.invalid/', false)
@@ -141,32 +143,32 @@ describe.skipIf(!dbAvailable)('GET /feed sem needs_review (Postgres real + HTTP)
     await score(articleA1, 80);
     await score(articleA2, 40);
     await score(articleB1, 40);
-    const { rows: cA } = await pool.query<{ id: string }>(
+    const { rows: cA } = await queryWithDeadlockRetry<{ id: string }>(pool,
       "INSERT INTO clusters (title) VALUES ('cluster de teste A (visivel)') RETURNING id",
     );
-    const { rows: cB } = await pool.query<{ id: string }>(
+    const { rows: cB } = await queryWithDeadlockRetry<{ id: string }>(pool,
       "INSERT INTO clusters (title) VALUES ('cluster de teste B (so needs_review)') RETURNING id",
     );
     clusterA = cA[0].id;
     clusterB = cB[0].id;
-    await pool.query('INSERT INTO article_clusters (article_id, cluster_id) VALUES ($1, $2), ($3, $2)', [
+    await queryWithDeadlockRetry(pool, 'INSERT INTO article_clusters (article_id, cluster_id) VALUES ($1, $2), ($3, $2)', [
       articleA1,
       clusterA,
       articleA2,
     ]);
-    await pool.query('INSERT INTO article_clusters (article_id, cluster_id) VALUES ($1, $2)', [
+    await queryWithDeadlockRetry(pool, 'INSERT INTO article_clusters (article_id, cluster_id) VALUES ($1, $2)', [
       articleB1,
       clusterB,
     ]);
   });
 
   afterAll(async () => {
-    await pool.query('DELETE FROM articles WHERE id = ANY($1::uuid[])', [
+    await queryWithDeadlockRetry(pool, 'DELETE FROM articles WHERE id = ANY($1::uuid[])', [
       [articleA1, articleA2, articleB1],
     ]);
-    await pool.query('DELETE FROM clusters WHERE id = ANY($1::uuid[])', [[clusterA, clusterB]]);
+    await queryWithDeadlockRetry(pool, 'DELETE FROM clusters WHERE id = ANY($1::uuid[])', [[clusterA, clusterB]]);
     if (sourceIds.length > 0) {
-      await pool.query('DELETE FROM sources WHERE id = ANY($1::uuid[])', [sourceIds]);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM sources WHERE id = ANY($1::uuid[])', [sourceIds]);
     }
     await pool.end();
   });

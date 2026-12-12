@@ -24,6 +24,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
+import { queryWithDeadlockRetry } from '../src/db-retry.js';
+import { safeConnectionErrorDetail } from './global-setup.js';
 import {
   buildPushPayload,
   deletePushSubscription,
@@ -141,10 +143,10 @@ describe('payload e configuração', () => {
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`push.test: Postgres indisponivel (${String(err)}); testes pulados`);
+    console.warn(`push.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes pulados`);
     return false;
   } finally {
     await pool.end();
@@ -165,7 +167,7 @@ async function applyMigrations(pool: pg.Pool): Promise<void> {
     const sql = readFileSync(path.join(dir, file), 'utf8');
     for (let attempt = 0; ; attempt++) {
       try {
-        await pool.query(sql);
+        await queryWithDeadlockRetry(pool, sql);
         break;
       } catch (err) {
         const code = (err as { code?: string })?.code;
@@ -203,13 +205,13 @@ describe.skipIf(!dbAvailable)('push — integração com Postgres (sender mockad
     const clusterId = opts.clusterId ?? randomUUID();
     if (!opts.clusterId) {
       clusterIds.push(clusterId);
-      await pool.query('INSERT INTO clusters (id, title) VALUES ($1, $2)', [
+      await queryWithDeadlockRetry(pool, 'INSERT INTO clusters (id, title) VALUES ($1, $2)', [
         clusterId,
         opts.title,
       ]);
     }
     const articleId = randomUUID();
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       `INSERT INTO articles (id, source_id, url, url_hash, title, excerpt,
                              published_at, fetched_at, title_norm, raw)
        VALUES ($1, $2, $3, $4, $5, '', now(), now() - make_interval(hours => $6), $7, '{}'::jsonb)`,
@@ -223,11 +225,11 @@ describe.skipIf(!dbAvailable)('push — integração com Postgres (sender mockad
         opts.title.toLowerCase(),
       ],
     );
-    await pool.query('INSERT INTO article_clusters (article_id, cluster_id) VALUES ($1, $2)', [
+    await queryWithDeadlockRetry(pool, 'INSERT INTO article_clusters (article_id, cluster_id) VALUES ($1, $2)', [
       articleId,
       clusterId,
     ]);
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       `INSERT INTO article_scores (article_id, relevance_score, relevance_method,
                                    primary_category, content_hash)
        VALUES ($1, $2, 'rules', $3, $4)`,
@@ -251,7 +253,7 @@ describe.skipIf(!dbAvailable)('push — integração com Postgres (sender mockad
   beforeAll(async () => {
     pool = new pg.Pool({ connectionString: DATABASE_URL, max: 4 });
     await applyMigrations(pool);
-    const { rows } = await pool.query<{ id: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO sources (slug, name, type, feed_url, site_url, active)
        VALUES ($1, 'Push Test', 'rss', 'https://exemplo.local/feed', 'https://exemplo.local/', false)
        ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name
@@ -263,15 +265,15 @@ describe.skipIf(!dbAvailable)('push — integração com Postgres (sender mockad
 
   afterAll(async () => {
     if (!pool) return;
-    await pool.query('DELETE FROM push_subscriptions WHERE endpoint LIKE $1', [
+    await queryWithDeadlockRetry(pool, 'DELETE FROM push_subscriptions WHERE endpoint LIKE $1', [
       `https://push.exemplo.local/${MARK}/%`,
     ]);
     if (clusterIds.length > 0) {
-      await pool.query('DELETE FROM push_notifications WHERE cluster_id = ANY($1)', [clusterIds]);
-      await pool.query('DELETE FROM articles WHERE source_id = $1', [sourceId]);
-      await pool.query('DELETE FROM clusters WHERE id = ANY($1)', [clusterIds]);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM push_notifications WHERE cluster_id = ANY($1)', [clusterIds]);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM articles WHERE source_id = $1', [sourceId]);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM clusters WHERE id = ANY($1)', [clusterIds]);
     }
-    await pool.query('DELETE FROM sources WHERE id = $1', [sourceId]);
+    await queryWithDeadlockRetry(pool, 'DELETE FROM sources WHERE id = $1', [sourceId]);
     await pool.end();
   });
 
@@ -343,7 +345,7 @@ describe.skipIf(!dbAvailable)('push — integração com Postgres (sender mockad
     const cappedId = await makeSubscription('no-teto');
     // Aparelho no teto: 3 entregas na última hora.
     for (let i = 0; i < 3; i++) {
-      await pool.query(
+      await queryWithDeadlockRetry(pool,
         'INSERT INTO push_deliveries (subscription_id, cluster_id) VALUES ($1, $2)',
         [cappedId, randomUUID()],
       );
@@ -380,7 +382,7 @@ describe.skipIf(!dbAvailable)('push — integração com Postgres (sender mockad
     void preJogo;
     void okId;
 
-    const { rows: dead } = await pool.query('SELECT id FROM push_subscriptions WHERE id = $1', [
+    const { rows: dead } = await queryWithDeadlockRetry(pool, 'SELECT id FROM push_subscriptions WHERE id = $1', [
       deadId,
     ]);
     expect(dead).toHaveLength(0);
@@ -408,7 +410,7 @@ describe.skipIf(!dbAvailable)('push — integração com Postgres (sender mockad
     });
     expect(off.enabled).toBe(false);
     expect(called).toBe(0);
-    const { rows } = await pool.query(
+    const { rows } = await queryWithDeadlockRetry(pool,
       'SELECT cluster_id FROM push_notifications WHERE cluster_id = $1',
       [novo.clusterId],
     );

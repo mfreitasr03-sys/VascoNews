@@ -31,7 +31,7 @@ import { truncateExcerpt } from './rss.js';
 import { normalizeTitle } from './dedup.js';
 import { retentionCutoff } from './retention.js';
 import { isVideoTakenDown } from './takedowns.js';
-import { queryWithDeadlockRetry } from '../db-retry.js';
+import { queryWithDeadlockRetry, READ_DEADLOCK_RETRY_OPTIONS } from '../db-retry.js';
 import { youtubeFeedUrl, type YoutubeChannel } from './youtube-channels.js';
 
 export interface NormalizedVideo {
@@ -267,17 +267,21 @@ export async function hasSameTitleVideo(
   if (video.publishedAt) {
     const from = new Date(video.publishedAt.getTime() - VIDEO_TITLE_DEDUP_WINDOW_MS);
     const to = new Date(video.publishedAt.getTime() + VIDEO_TITLE_DEDUP_WINDOW_MS);
-    const res = await pool.query<{ title: string; published_at: Date | null }>(
+    const res = await queryWithDeadlockRetry<{ title: string; published_at: Date | null }>(
+      pool,
       `SELECT title, published_at FROM videos
         WHERE channel_slug = $1 AND published_at >= $2 AND published_at <= $3`,
       [video.channelSlug, from, to],
+      READ_DEADLOCK_RETRY_OPTIONS,
     );
     rows = res.rows;
   } else {
-    const res = await pool.query<{ title: string; published_at: Date | null }>(
+    const res = await queryWithDeadlockRetry<{ title: string; published_at: Date | null }>(
+      pool,
       `SELECT title, published_at FROM videos
         WHERE channel_slug = $1 AND published_at IS NULL`,
       [video.channelSlug],
+      READ_DEADLOCK_RETRY_OPTIONS,
     );
     rows = res.rows;
   }
@@ -329,9 +333,12 @@ export async function storeVideo(
   // Mesmo video_id já gravado: duplicata por URL ('dup') — antes da
   // guarda de título, porque o reenvio do MESMO vídeo não é re-upload:
   // é o mesmo vídeo, e o precedente (test/videos.test.ts) espera 'dup'.
-  const sameId = await pool.query('SELECT 1 FROM videos WHERE video_id = $1', [
-    video.videoId,
-  ]);
+  const sameId = await queryWithDeadlockRetry(
+    pool,
+    'SELECT 1 FROM videos WHERE video_id = $1',
+    [video.videoId],
+    READ_DEADLOCK_RETRY_OPTIONS,
+  );
   if ((sameId.rowCount ?? 0) > 0) return { status: 'dup' };
   if (await hasSameTitleVideo(pool, video)) {
     return { status: 'dup_title' };

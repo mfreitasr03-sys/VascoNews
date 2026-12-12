@@ -18,7 +18,7 @@ import 'dotenv/config';
 import type pg from 'pg';
 import { loadConfig, type SourceConfig } from '../config.js';
 import { getPool, closePool } from '../db.js';
-import { queryWithDeadlockRetry } from '../db-retry.js';
+import { queryWithDeadlockRetry, READ_DEADLOCK_RETRY_OPTIONS } from '../db-retry.js';
 import { checkFeedAllowed } from '../robots.js';
 import { fetchRssFeed, type NormalizedArticle } from './rss.js';
 import { fetchYoutubeChannel } from './youtube.js';
@@ -94,8 +94,18 @@ interface DbContext {
 }
 
 async function loadDbContext(pool: pg.Pool, retentionDays: number): Promise<DbContext> {
-  const cats = await pool.query<{ id: string; slug: string }>('SELECT id, slug FROM categories');
-  const srcs = await pool.query<{ id: string; slug: string }>('SELECT id, slug FROM sources');
+  const cats = await queryWithDeadlockRetry<{ id: string; slug: string }>(
+    pool,
+    'SELECT id, slug FROM categories',
+    [],
+    READ_DEADLOCK_RETRY_OPTIONS,
+  );
+  const srcs = await queryWithDeadlockRetry<{ id: string; slug: string }>(
+    pool,
+    'SELECT id, slug FROM sources',
+    [],
+    READ_DEADLOCK_RETRY_OPTIONS,
+  );
   const intel = loadIntelligenceConfig();
   return {
     pool,
@@ -123,12 +133,16 @@ async function findSimilarInWindow(
   clustering: ClusteringConfig,
   persons: string[],
 ): Promise<{ id: string; title: string; clusterId: string | null } | null> {
-  const { rows } = await pool.query<{
+  // Leitura pura (autocommit): deadlock transitório repete a
+  // consulta com tentativas curtas, como o ranking — sem retry, um
+  // ciclo de locks com retenção/clustering derrubava a fonte.
+  const { rows } = await queryWithDeadlockRetry<{
     id: string;
     title: string;
     published_at: Date | null;
     cluster_id: string | null;
   }>(
+    pool,
     `SELECT a.id, a.title, a.published_at, ac.cluster_id
        FROM articles a
        LEFT JOIN article_clusters ac ON ac.article_id = a.id
@@ -137,6 +151,7 @@ async function findSimilarInWindow(
       ORDER BY a.published_at DESC
       LIMIT 500`,
     [excludeUrlHash, clustering.window_hours],
+    READ_DEADLOCK_RETRY_OPTIONS,
   );
   const incoming = { id: '', title, excerpt: '', publishedAt, relevance: 0 };
   for (const row of rows) {
@@ -403,7 +418,8 @@ async function updateSourceStatus(
   slug: string,
   error: string | null,
 ): Promise<void> {
-  await pool.query(
+  await queryWithDeadlockRetry(
+    pool,
     'UPDATE sources SET last_fetched_at = now(), last_error = $2 WHERE slug = $1',
     [slug, error],
   );

@@ -20,6 +20,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
+import { queryWithDeadlockRetry } from '../src/db-retry.js';
+import { safeConnectionErrorDetail } from './global-setup.js';
 import {
   storeVideo,
   isSameTitleWithinWindow,
@@ -35,10 +37,10 @@ const CUTOFF = new Date('2000-01-01T00:00:00.000Z');
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`videos-dedup.test: Postgres indisponivel (${String(err)}); testes pulados`);
+    console.warn(`videos-dedup.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes pulados`);
     return false;
   } finally {
     await pool.end();
@@ -127,7 +129,7 @@ describe.skipIf(!dbAvailable)('dedup por título (Postgres real)', () => {
   }
 
   async function countVideos(videoIds: string[]): Promise<number> {
-    const { rows } = await pool.query<{ n: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ n: string }>(pool,
       'SELECT COUNT(*) AS n FROM videos WHERE video_id = ANY($1)',
       [videoIds],
     );
@@ -135,7 +137,7 @@ describe.skipIf(!dbAvailable)('dedup por título (Postgres real)', () => {
   }
 
   async function remainingVideoId(videoIds: string[]): Promise<string | null> {
-    const { rows } = await pool.query<{ video_id: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ video_id: string }>(pool,
       'SELECT video_id FROM videos WHERE video_id = ANY($1) ORDER BY published_at ASC NULLS LAST',
       [videoIds],
     );
@@ -157,7 +159,7 @@ describe.skipIf(!dbAvailable)('dedup por título (Postgres real)', () => {
       const sql = readFileSync(path.join(dir, file), 'utf8');
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
-          await pool.query(sql);
+          await queryWithDeadlockRetry(pool, sql);
           break;
         } catch (err) {
           const msg = String(err);
@@ -172,7 +174,7 @@ describe.skipIf(!dbAvailable)('dedup por título (Postgres real)', () => {
 
   afterAll(async () => {
     if (testIds.length > 0) {
-      await pool.query('DELETE FROM videos WHERE video_id = ANY($1)', [testIds]);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM videos WHERE video_id = ANY($1)', [testIds]);
     }
     await pool.end();
   });
@@ -246,13 +248,13 @@ describe.skipIf(!dbAvailable)('dedup por título (Postgres real)', () => {
     const title = 'A CONSTRUÇÃO DO VASCO PARA 2027 |  PARTICIPAÇÕES ESPECIAIS DE CAZÉ E FERNANDO CAMPOS!';
     // Insere direto por SQL, contornando a guarda (simula o estado
     // pré-correção, quando os dois entraram no banco).
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       `INSERT INTO videos (video_id, channel_id, channel_slug, channel_name, title, description, url, published_at)
        VALUES ($1, 'UCYso1FunnN8smnrhdcqpWbQ', 'canal-do-pedrosa', 'Canal do Pedrosa', $2, '', 'https://www.youtube.com/watch?v=' || $1, '2026-12-08T03:10:44.000Z')
        ON CONFLICT (video_id) DO NOTHING`,
       [ids[0], title],
     );
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       `INSERT INTO videos (video_id, channel_id, channel_slug, channel_name, title, description, url, published_at)
        VALUES ($1, 'UCYso1FunnN8smnrhdcqpWbQ', 'canal-do-pedrosa', 'Canal do Pedrosa', $2, '', 'https://www.youtube.com/watch?v=' || $1, '2026-12-08T03:27:54.000Z')
        ON CONFLICT (video_id) DO NOTHING`,
@@ -263,11 +265,11 @@ describe.skipIf(!dbAvailable)('dedup por título (Postgres real)', () => {
       path.resolve(process.cwd(), 'db', 'migrations', '008_videos_dedup_titulo.sql'),
       'utf8',
     );
-    await pool.query(migration008);
+    await queryWithDeadlockRetry(pool, migration008);
     expect(await countVideos(ids)).toBe(1);
     expect(await remainingVideoId(ids)).toBe('V2czhcK7pZo');
     // Idempotente: 2ª aplicação não apaga nada e não dá erro.
-    await pool.query(migration008);
+    await queryWithDeadlockRetry(pool, migration008);
     expect(await countVideos(ids)).toBe(1);
     expect(await remainingVideoId(ids)).toBe('V2czhcK7pZo');
   });

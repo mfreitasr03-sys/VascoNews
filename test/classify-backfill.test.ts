@@ -11,6 +11,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
+import { queryWithDeadlockRetry } from '../src/db-retry.js';
+import { safeConnectionErrorDetail } from './global-setup.js';
 import { classifyUnscored } from '../src/intelligence/run.js';
 
 const DATABASE_URL =
@@ -19,10 +21,10 @@ const DATABASE_URL =
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`classify-backfill.test: Postgres indisponivel (${String(err)}); testes pulados`);
+    console.warn(`classify-backfill.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes pulados`);
     return false;
   } finally {
     await pool.end();
@@ -35,7 +37,7 @@ describe.skipIf(!dbAvailable)('backfill de classificação idempotente (Postgres
   let pool: pg.Pool;
 
   async function countScores(): Promise<number> {
-    const { rows } = await pool.query<{ n: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ n: string }>(pool,
       'SELECT COUNT(*) AS n FROM article_scores',
     );
     return Number(rows[0].n);
@@ -49,7 +51,7 @@ describe.skipIf(!dbAvailable)('backfill de classificação idempotente (Postgres
       path.resolve(process.cwd(), 'db', 'migrations', '003_needs_review.sql'),
       'utf8',
     );
-    await pool.query(migration);
+    await queryWithDeadlockRetry(pool, migration);
   });
 
   afterAll(async () => {
@@ -72,7 +74,7 @@ describe.skipIf(!dbAvailable)('backfill de classificação idempotente (Postgres
   });
 
   it('artigos classificados têm needsReview coerente com o score', async () => {
-    const { rows } = await pool.query<{ n: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ n: string }>(pool,
       `SELECT COUNT(*) AS n FROM article_scores
         WHERE needs_review <> (relevance_score BETWEEN 30 AND 49)`,
     );

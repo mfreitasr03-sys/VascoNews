@@ -2,6 +2,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
+import { queryWithDeadlockRetry } from '../src/db-retry.js';
+import { safeConnectionErrorDetail } from './global-setup.js';
 import { storeVideo, type NormalizedVideo } from '../src/ingest/youtube-rss.js';
 import { classifyUnscoredVideos } from '../src/intelligence/videos.js';
 import { runRetention } from '../src/ingest/retention.js';
@@ -19,10 +21,10 @@ const TEST_CHANNEL_ID = 'UCaaaaaaaaaaaaaaaaaaaaaa';
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`videos.test: Postgres indisponivel (${String(err)}); testes pulados`);
+    console.warn(`videos.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes pulados`);
     return false;
   } finally {
     await pool.end();
@@ -56,12 +58,12 @@ describe.skipIf(!dbAvailable)('videos (Postgres real)', () => {
       path.resolve(process.cwd(), 'db', 'migrations', '006_videos.sql'),
       'utf8',
     );
-    await pool.query(migration);
-    await pool.query(`DELETE FROM videos WHERE channel_slug = 'test-canal'`);
+    await queryWithDeadlockRetry(pool, migration);
+    await queryWithDeadlockRetry(pool, `DELETE FROM videos WHERE channel_slug = 'test-canal'`);
   });
 
   afterAll(async () => {
-    await pool.query(`DELETE FROM videos WHERE channel_slug = 'test-canal'`);
+    await queryWithDeadlockRetry(pool, `DELETE FROM videos WHERE channel_slug = 'test-canal'`);
     await pool.end();
   });
 
@@ -79,7 +81,7 @@ describe.skipIf(!dbAvailable)('videos (Postgres real)', () => {
       new Date(Date.now() - 30 * 24 * 60 * 60 * 1000),
     );
     expect(tooOld.status).toBe('too_old');
-    const { rows } = await pool.query<{ count: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ count: string }>(pool,
       `SELECT COUNT(*) AS count FROM videos WHERE channel_slug = 'test-canal'`,
     );
     expect(Number(rows[0].count)).toBe(1);
@@ -96,12 +98,12 @@ describe.skipIf(!dbAvailable)('videos (Postgres real)', () => {
     expect(first.total).toBeGreaterThanOrEqual(2);
     expect(first.classified).toBeGreaterThanOrEqual(2);
 
-    const { rows } = await pool.query<{
+    const { rows } = await queryWithDeadlockRetry<{
       video_id: string;
       relevance_score: number;
       primary_category: string;
       relevance_method: string;
-    }>(
+    }>(pool,
       `SELECT v.video_id, vs.relevance_score, vs.primary_category, vs.relevance_method
          FROM videos v JOIN video_scores vs ON vs.video_id = v.id
         WHERE v.channel_slug = 'test-canal'`,
@@ -120,18 +122,18 @@ describe.skipIf(!dbAvailable)('videos (Postgres real)', () => {
   });
 
   it('retenção: vídeo com 40 dias sai com o score; sem published_at fica', async () => {
-    const { rows: oldRows } = await pool.query<{ id: string }>(
+    const { rows: oldRows } = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO videos (video_id, channel_id, channel_slug, channel_name, title, description, url, published_at)
        VALUES ('OLDRET00001', $1, 'test-canal', 'Canal de Teste', 'Vasco venceu há 40 dias', '', 'https://www.youtube.com/watch?v=OLDRET00001', $2)
        RETURNING id`,
       [TEST_CHANNEL_ID, old],
     );
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       `INSERT INTO video_scores (video_id, relevance_score, relevance_method, primary_category, summary, content_hash)
        VALUES ($1, 80, 'rules', 'jogo', 'resumo', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')`,
       [oldRows[0].id],
     );
-    const { rows: nullRows } = await pool.query<{ id: string }>(
+    const { rows: nullRows } = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO videos (video_id, channel_id, channel_slug, channel_name, title, description, url, published_at)
        VALUES ('NULLDATE001', $1, 'test-canal', 'Canal de Teste', 'Vasco sem data', '', 'https://www.youtube.com/watch?v=NULLDATE001', NULL)
        RETURNING id`,
@@ -141,11 +143,11 @@ describe.skipIf(!dbAvailable)('videos (Postgres real)', () => {
     const result = await runRetention(pool, 30);
     expect(result.deletedVideos).toBeGreaterThanOrEqual(1);
     expect(result.deletedVideoScores).toBeGreaterThanOrEqual(1);
-    const { rows: gone } = await pool.query(
+    const { rows: gone } = await queryWithDeadlockRetry(pool,
       `SELECT 1 FROM videos WHERE video_id = 'OLDRET00001'`,
     );
     expect(gone).toHaveLength(0);
-    const { rows: kept } = await pool.query(
+    const { rows: kept } = await queryWithDeadlockRetry(pool,
       `SELECT 1 FROM videos WHERE video_id = 'NULLDATE001'`,
     );
     expect(kept).toHaveLength(1);

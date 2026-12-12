@@ -50,6 +50,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
+import { queryWithDeadlockRetry } from '../src/db-retry.js';
+import { safeConnectionErrorDetail } from './global-setup.js';
 import { randomUUID } from 'node:crypto';
 import { setAuthVerifier } from '../src/bolao/auth.js';
 
@@ -64,10 +66,10 @@ process.env.SUPABASE_ANON_KEY = 'anon-key-falsa-de-teste';
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`bolao-b1.test: Postgres indisponivel (${String(err)}); testes pulados`);
+    console.warn(`bolao-b1.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes pulados`);
     return false;
   } finally {
     await pool.end();
@@ -96,7 +98,7 @@ async function applyMigrations(pool: pg.Pool): Promise<void> {
 async function applySqlWithRetry(pool: pg.Pool, sql: string): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      await pool.query(sql);
+      await queryWithDeadlockRetry(pool, sql);
       return;
     } catch (err) {
       const msg = String(err);
@@ -179,7 +181,7 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     homeScore = 2,
     awayScore = 1,
   ): Promise<string> {
-    const { rows } = await pool.query<{ id: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO bolao_predictions (user_id, match_id, home_score, away_score)
        VALUES ($1, $2, $3, $4) RETURNING id`,
       [userId, matchId, homeScore, awayScore],
@@ -194,7 +196,7 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     winner: number,
     scorer: number,
   ): Promise<void> {
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       `INSERT INTO bolao_scoring (prediction_id, points_total, points_score, points_winner, points_scorer, scored_at)
        VALUES ($1, $2, $3, $4, $5, now())`,
       [predictionId, total, score, winner, scorer],
@@ -215,18 +217,18 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     // (randomUUID a cada rodada) — sem isto a criação de perfil bate
     // no UNIQUE de users.email e responde 409. Os e-mails usuario-*
     // são exclusivos deste arquivo (b3/b3-parte2 usam prefixo próprio).
-    await pool.query('DELETE FROM users WHERE email = ANY($1::text[])', [
+    await queryWithDeadlockRetry(pool, 'DELETE FROM users WHERE email = ANY($1::text[])', [
       Object.values(TOKENS).map((t) => t.email).filter(Boolean),
     ]);
 
-    const edition = await pool.query<{ id: string }>(
+    const edition = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO bolao_editions (name, season, status)
        VALUES ($1, $2, 'draft') RETURNING id`,
       [EDITION_NAME, EDITION_SEASON],
     );
     editionId = edition.rows[0].id;
     for (let i = 1; i <= 6; i++) {
-      const match = await pool.query<{ id: string }>(
+      const match = await queryWithDeadlockRetry<{ id: string }>(pool,
         `INSERT INTO bolao_matches (edition_id, round, home_team, away_team, kickoff_at)
          VALUES ($1, $2, 'Vasco', 'Madureira', '2099-01-13T19:00:00.000Z') RETURNING id`,
         [editionId, i],
@@ -235,14 +237,14 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     }
     // Edição 2 (só para os testes de RLS e histórico): os scorings
     // dela não entram no ranking da edição 1.
-    const edition2 = await pool.query<{ id: string }>(
+    const edition2 = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO bolao_editions (name, season, status)
        VALUES ('BOLAO-B1-TESTE Outra', '2099', 'draft') RETURNING id`,
       [],
     );
     edition2Id = edition2.rows[0].id;
     for (let i = 1; i <= 2; i++) {
-      const match = await pool.query<{ id: string }>(
+      const match = await queryWithDeadlockRetry<{ id: string }>(pool,
         `INSERT INTO bolao_matches (edition_id, round, home_team, away_team, kickoff_at)
          VALUES ($1, $2, 'Vasco', 'Flamengo', '2099-01-20T19:00:00.000Z') RETURNING id`,
         [edition2Id, i],
@@ -255,12 +257,12 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     // A cascata apaga jogos, palpites, apuração e histórico; os
     // usuários de teste são apagados à parte.
     if (editionId) {
-      await pool.query('DELETE FROM bolao_editions WHERE id = $1', [editionId]);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM bolao_editions WHERE id = $1', [editionId]);
     }
     if (edition2Id) {
-      await pool.query('DELETE FROM bolao_editions WHERE id = $1', [edition2Id]);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM bolao_editions WHERE id = $1', [edition2Id]);
     }
-    await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [
+    await queryWithDeadlockRetry(pool, 'DELETE FROM users WHERE id = ANY($1::uuid[])', [
       [USER_A, USER_B, USER_C, USER_D, USER_F, USER_G, USER_H, USER_J, USER_K, USER_R],
     ]);
     setAuthVerifier(null);
@@ -274,12 +276,12 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     );
     await applySqlWithRetry(pool, sql);
     await applySqlWithRetry(pool, sql);
-    const tables = await pool.query<{ n: string }>(
+    const tables = await queryWithDeadlockRetry<{ n: string }>(pool,
       `SELECT COUNT(*) AS n FROM information_schema.tables
         WHERE table_schema = 'public' AND table_name = 'bolao_points_history'`,
     );
     expect(Number(tables.rows[0].n)).toBe(1);
-    const cols = await pool.query<{ column_name: string }>(
+    const cols = await queryWithDeadlockRetry<{ column_name: string }>(pool,
       `SELECT column_name FROM information_schema.columns
         WHERE table_name = 'users'
           AND column_name IN ('name', 'phone', 'age_confirmed', 'age_confirmed_at')`,
@@ -288,7 +290,7 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
       'age_confirmed', 'age_confirmed_at', 'name', 'phone',
     ]);
     // RLS habilitado nas 7 tabelas (pg_class.relrowsecurity).
-    const rls = await pool.query<{ n: string }>(
+    const rls = await queryWithDeadlockRetry<{ n: string }>(pool,
       `SELECT COUNT(*) AS n FROM pg_class
         WHERE relname IN ('users', 'bolao_editions', 'bolao_matches',
                           'bolao_match_players', 'bolao_predictions',
@@ -297,7 +299,7 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     );
     expect(Number(rls.rows[0].n)).toBe(7);
     // Policies criadas (ao menos uma por tabela).
-    const policies = await pool.query<{ tablename: string; n: string }>(
+    const policies = await queryWithDeadlockRetry<{ tablename: string; n: string }>(pool,
       `SELECT tablename, COUNT(*) AS n FROM pg_policies
         WHERE tablename IN ('users', 'bolao_editions', 'bolao_matches',
                             'bolao_match_players', 'bolao_predictions',
@@ -308,7 +310,7 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
   });
 
   it('(b) profile cria o usuário com id=sub e GET /bolao/me devolve o perfil', async () => {
-    const before = await pool.query('SELECT id FROM users WHERE id = $1', [USER_G]);
+    const before = await queryWithDeadlockRetry(pool, 'SELECT id FROM users WHERE id = $1', [USER_G]);
     expect(before.rows.length).toBe(0);
     const created = await createProfile('token-usuario-g', 'Guto Teste', '(21) 99999-0001');
     expect(created.profile.id).toBe(USER_G);
@@ -354,7 +356,7 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
 
   it('(d) profile responde 409 quando o e-mail já pertence a outro id', async () => {
     const otherId = randomUUID();
-    await pool.query('INSERT INTO users (id, email) VALUES ($1, $2)', [
+    await queryWithDeadlockRetry(pool, 'INSERT INTO users (id, email) VALUES ($1, $2)', [
       otherId, 'colisao@exemplo.local',
     ]);
     try {
@@ -364,10 +366,10 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
       });
       expect(res.statusCode).toBe(409);
       // Nenhum usuário com id=sub foi criado pelo 409.
-      const mine = await pool.query('SELECT id FROM users WHERE id = $1', [USER_H]);
+      const mine = await queryWithDeadlockRetry(pool, 'SELECT id FROM users WHERE id = $1', [USER_H]);
       expect(mine.rows.length).toBe(0);
     } finally {
-      await pool.query('DELETE FROM users WHERE id = $1', [otherId]);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM users WHERE id = $1', [otherId]);
     }
   });
 
@@ -476,7 +478,7 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     // + history (a B4 escreverá as duas tabelas na mesma transação).
     const predC = await insertPrediction(USER_C, match2Ids[1]);
     await insertScoring(predC, 10, 10, 0, 0);
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       `INSERT INTO bolao_points_history
          (user_id, edition_id, match_id, prediction_id,
           points_total, points_score, points_winner, points_scorer, scored_at)
@@ -526,7 +528,7 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     // 'finished' com placar — os 4 jogos usados aqui são marcados
     // como finalizados (2x1) antes de receber as linhas de
     // apuração; sem isso, o filtro os zeraria.
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       `UPDATE bolao_matches SET status = 'finished', home_score = 2, away_score = 1
         WHERE id = ANY($1::uuid[])`,
       [[matchIds[0], matchIds[1], matchIds[2], matchIds[3]]],
@@ -669,7 +671,7 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     // INSERT levanta 23505 — como aconteceria se outro POST
     // inserisse o mesmo e-mail entre o SELECT e o INSERT. O trigger
     // só dispara para o e-mail marcador deste teste.
-    await pool.query(`
+    await queryWithDeadlockRetry(pool, `
       CREATE OR REPLACE FUNCTION bolao_b1_test_race_23505() RETURNS trigger
       LANGUAGE plpgsql AS $$
       BEGIN
@@ -680,7 +682,7 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
         RETURN NEW;
       END;
       $$`);
-    await pool.query(`
+    await queryWithDeadlockRetry(pool, `
       CREATE TRIGGER bolao_b1_test_race_23505_trg
         BEFORE INSERT ON users FOR EACH ROW
         EXECUTE FUNCTION bolao_b1_test_race_23505()`);
@@ -692,11 +694,11 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
       expect(res.statusCode).toBe(409);
       expect((res.json() as Record<string, any>).error).toBe('email ja cadastrado em outra conta');
       // Nenhum usuário com id=sub foi criado pelo 409.
-      const mine = await pool.query('SELECT id FROM users WHERE id = $1', [USER_K]);
+      const mine = await queryWithDeadlockRetry(pool, 'SELECT id FROM users WHERE id = $1', [USER_K]);
       expect(mine.rows.length).toBe(0);
     } finally {
-      await pool.query('DROP TRIGGER IF EXISTS bolao_b1_test_race_23505_trg ON users');
-      await pool.query('DROP FUNCTION IF EXISTS bolao_b1_test_race_23505()');
+      await queryWithDeadlockRetry(pool, 'DROP TRIGGER IF EXISTS bolao_b1_test_race_23505_trg ON users');
+      await queryWithDeadlockRetry(pool, 'DROP FUNCTION IF EXISTS bolao_b1_test_race_23505()');
     }
   });
 
@@ -709,7 +711,7 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     await applySqlWithRetry(pool, sql);
     // Os CHECKs existem e estão ligados à tabela users (conrelid),
     // não a outra tabela qualquer com constraint homônima.
-    const checks = await pool.query<{ conname: string; relname: string }>(
+    const checks = await queryWithDeadlockRetry<{ conname: string; relname: string }>(pool,
       `SELECT c.conname, t.relname FROM pg_constraint c
          JOIN pg_class t ON t.oid = c.conrelid
         WHERE c.conname IN ('users_age_confirmed_chk', 'users_name_length_chk')`,
@@ -720,7 +722,7 @@ describe.skipIf(!dbAvailable)('bolão B1 — cadastro (Postgres real + HTTP)', (
     ]);
     // O CHECK de 120 caracteres barra escrita direta no banco.
     await expect(
-      pool.query('INSERT INTO users (id, email, name) VALUES ($1, $2, $3)', [
+      queryWithDeadlockRetry(pool, 'INSERT INTO users (id, email, name) VALUES ($1, $2, $3)', [
         randomUUID(), 'nome-longo@exemplo.local', 'Z'.repeat(121),
       ]),
     ).rejects.toThrow(/users_name_length_chk|check constraint/i);
