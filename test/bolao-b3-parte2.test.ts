@@ -40,6 +40,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
+import { queryWithDeadlockRetry } from '../src/db-retry.js';
+import { safeConnectionErrorDetail } from './global-setup.js';
 import { randomUUID } from 'node:crypto';
 import { setAuthVerifier } from '../src/bolao/auth.js';
 
@@ -54,10 +56,10 @@ process.env.SUPABASE_ANON_KEY = 'anon-key-falsa-de-teste';
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`bolao-b3-parte2.test: Postgres indisponivel (${String(err)}); testes pulados`);
+    console.warn(`bolao-b3-parte2.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes pulados`);
     return false;
   } finally {
     await pool.end();
@@ -79,7 +81,7 @@ async function applyMigrations(pool: pg.Pool): Promise<void> {
 async function applySqlWithRetry(pool: pg.Pool, sql: string): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      await pool.query(sql);
+      await queryWithDeadlockRetry(pool, sql);
       return;
     } catch (err) {
       const msg = String(err);
@@ -143,7 +145,7 @@ describe.skipIf(!dbAvailable)('bolão B3 parte 2 — jogos, edições e alias (P
     extra: string = '',
     extraParams: unknown[] = [],
   ): Promise<string> {
-    const { rows } = await pool.query<{ id: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO bolao_matches (edition_id, round, home_team, away_team, kickoff_at ${extra})
        VALUES ($1, $2, $3, $4, $5 ${extraParams.map((_, i) => `, $${6 + i}`).join('')}) RETURNING id`,
       [edition, round, homeTeam, awayTeam, kickoffAt, ...extraParams],
@@ -162,16 +164,16 @@ describe.skipIf(!dbAvailable)('bolão B3 parte 2 — jogos, edições e alias (P
 
     // Limpeza de resto de rodada anterior interrompida (a cascata
     // apaga jogos/palpites; os usuários de teste vão à parte).
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       'DELETE FROM bolao_editions WHERE (name, season) IN (($1, $2), ($3, $2))',
       [EDITION_OPEN_NAME, EDITION_SEASON, EDITION_DRAFT_NAME],
     );
-    await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [
+    await queryWithDeadlockRetry(pool, 'DELETE FROM users WHERE id = ANY($1::uuid[])', [
       [USER_A, USER_B],
     ]);
     // Resto de rodada interrompida: mesmo e-mail, outro id — sem isto
     // o createProfile bate no UNIQUE de users.email (409).
-    await pool.query('DELETE FROM users WHERE email = ANY($1::text[])', [
+    await queryWithDeadlockRetry(pool, 'DELETE FROM users WHERE email = ANY($1::text[])', [
       ['bolao-b3p2-zeca@exemplo.local', 'bolao-b3p2-beto@exemplo.local'],
     ]);
 
@@ -179,13 +181,13 @@ describe.skipIf(!dbAvailable)('bolão B3 parte 2 — jogos, edições e alias (P
     // "agora" dos outros arquivos): a 'open' é a única 'open' do
     // banco e a 'draft' é a 'draft' mais recente — determinístico
     // mesmo com os arquivos de teste rodando em paralelo.
-    const open = await pool.query<{ id: string }>(
+    const open = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO bolao_editions (name, season, status, created_at)
        VALUES ($1, $2, 'open', '2098-01-01T00:00:00.000Z') RETURNING id`,
       [EDITION_OPEN_NAME, EDITION_SEASON],
     );
     editionOpenId = open.rows[0].id;
-    const draft = await pool.query<{ id: string }>(
+    const draft = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO bolao_editions (name, season, status, created_at)
        VALUES ($1, $2, 'draft', '2098-01-02T00:00:00.000Z') RETURNING id`,
       [EDITION_DRAFT_NAME, EDITION_SEASON],
@@ -217,12 +219,12 @@ describe.skipIf(!dbAvailable)('bolão B3 parte 2 — jogos, edições e alias (P
     // O teste (i) já apagou a edição 'open'; os DELETEs aqui são
     // no-op para o que não existe mais.
     if (editionOpenId) {
-      await pool.query('DELETE FROM bolao_editions WHERE id = $1', [editionOpenId]);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM bolao_editions WHERE id = $1', [editionOpenId]);
     }
     if (editionDraftId) {
-      await pool.query('DELETE FROM bolao_editions WHERE id = $1', [editionDraftId]);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM bolao_editions WHERE id = $1', [editionDraftId]);
     }
-    await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [
+    await queryWithDeadlockRetry(pool, 'DELETE FROM users WHERE id = ANY($1::uuid[])', [
       [USER_A, USER_B],
     ]);
     setAuthVerifier(null);
@@ -384,7 +386,7 @@ describe.skipIf(!dbAvailable)('bolão B3 parte 2 — jogos, edições e alias (P
   // apaga os jogos e os palpites dela) e pinna o fallback da
   // edição vigente para a 'draft' mais recente.
   it('(i) sem edição open, a vigente é a draft mais recente', async () => {
-    await pool.query('DELETE FROM bolao_editions WHERE id = $1', [editionOpenId]);
+    await queryWithDeadlockRetry(pool, 'DELETE FROM bolao_editions WHERE id = $1', [editionOpenId]);
     // A vigente é GLOBAL (não há filtro por arquivo): outros
     // arquivos de teste podem ter uma edição 'open' viva por alguns
     // segundos (B4 (j) e follow-up (e) abrem a sua para o CLI; a

@@ -47,6 +47,7 @@ import { execFileSync } from 'node:child_process';
 import { setAuthVerifier } from '../src/bolao/auth.js';
 import { scoreBolaoMatch } from '../src/bolao/score.js';
 import { queryWithDeadlockRetry } from '../src/db-retry.js';
+import { safeConnectionErrorDetail } from './global-setup.js';
 import { openBolaoEdition, closeBolaoEdition } from '../src/bolao/editions.js';
 import { syncBolaoFerj } from '../src/bolao/sync-ferj.js';
 import type {
@@ -68,10 +69,10 @@ process.env.INGEST_TOKEN = 'token-b5-teste';
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`bolao-b5.test: Postgres indisponivel (${String(err)}); testes pulados`);
+    console.warn(`bolao-b5.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes pulados`);
     return false;
   } finally {
     await pool.end();
@@ -91,7 +92,7 @@ async function applyMigrations(pool: pg.Pool): Promise<void> {
 async function applySqlWithRetry(pool: pg.Pool, sql: string): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      await pool.query(sql);
+      await queryWithDeadlockRetry(pool, sql);
       return;
     } catch (err) {
       const msg = String(err);
@@ -199,7 +200,7 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
 
   async function createEdition(name: string, status = 'draft'): Promise<string> {
     const { rows } = await queryWithRetry(() =>
-      pool.query<{ id: string }>(
+      queryWithDeadlockRetry<{ id: string }>(pool,
         `INSERT INTO bolao_editions (name, season, status) VALUES ($1, '2099', $2) RETURNING id`,
         [name, status],
       ),
@@ -245,7 +246,7 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
 
   async function insertUser(id: string, email: string): Promise<void> {
     await queryWithRetry(() =>
-      pool.query('INSERT INTO users (id, email) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING', [id, email]),
+      queryWithDeadlockRetry(pool, 'INSERT INTO users (id, email) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING', [id, email]),
     );
   }
 
@@ -257,7 +258,7 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
     updatedAt: string,
   ): Promise<string> {
     const { rows } = await queryWithRetry(() =>
-      pool.query<{ id: string }>(
+      queryWithDeadlockRetry<{ id: string }>(pool,
         `INSERT INTO bolao_predictions (user_id, match_id, home_score, away_score, updated_at)
          VALUES ($1, $2, $3, $4, $5) RETURNING id`,
         [userId, matchId, homeScore, awayScore, updatedAt],
@@ -267,12 +268,12 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
   }
 
   async function scoringOf(predictionId: string) {
-    const { rows } = await pool.query<{
+    const { rows } = await queryWithDeadlockRetry<{
       points_total: number;
       points_score: number;
       points_winner: number;
       points_scorer: number;
-    }>('SELECT points_total, points_score, points_winner, points_scorer FROM bolao_scoring WHERE prediction_id = $1', [
+    }>(pool, 'SELECT points_total, points_score, points_winner, points_scorer FROM bolao_scoring WHERE prediction_id = $1', [
       predictionId,
     ]);
     return rows[0] ?? null;
@@ -294,7 +295,7 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
   }
 
   async function countHistory(matchId: string): Promise<number> {
-    const { rows } = await pool.query<{ n: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ n: string }>(pool,
       'SELECT COUNT(*) AS n FROM bolao_points_history WHERE match_id = $1',
       [matchId],
     );
@@ -302,12 +303,12 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
   }
 
   async function matchRow(matchId: string) {
-    const { rows } = await pool.query<{
+    const { rows } = await queryWithDeadlockRetry<{
       id: string;
       status: string;
       home_score: number | null;
       away_score: number | null;
-    }>('SELECT id, status, home_score, away_score FROM bolao_matches WHERE id = $1', [matchId]);
+    }>(pool, 'SELECT id, status, home_score, away_score FROM bolao_matches WHERE id = $1', [matchId]);
     return rows[0];
   }
 
@@ -354,15 +355,15 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
       'BOLAO-B5-TESTE Transicoes A', 'BOLAO-B5-TESTE Transicoes B',
       'BOLAO-B5-TESTE Transicoes C',
     ]) {
-      await pool.query('DELETE FROM bolao_editions WHERE (name, season) = ($1, $2)', [name, '2099']);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM bolao_editions WHERE (name, season) = ($1, $2)', [name, '2099']);
     }
-    await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [[USER_A, USER_B, USER_C]]);
+    await queryWithDeadlockRetry(pool, 'DELETE FROM users WHERE id = ANY($1::uuid[])', [[USER_A, USER_B, USER_C]]);
     // Os e-mails são fixos e o id é aleatório por rodada: uma
     // rodada anterior interrompida pode ter deixado a linha com o
     // MESMO e-mail e OUTRO id (o DELETE por id acima não a pega)
     // — apaga por e-mail também, senão o insert viola
     // users_email_key (mesmo padrão dos testes B4/follow-up).
-    await pool.query('DELETE FROM users WHERE email IN ($1, $2, $3)', [
+    await queryWithDeadlockRetry(pool, 'DELETE FROM users WHERE email IN ($1, $2, $3)', [
       'bolao-b5-zeca@exemplo.local',
       'bolao-b5-beto@exemplo.local',
       'bolao-b5-rui@exemplo.local',
@@ -387,10 +388,10 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
       'BOLAO-B5-TESTE Ranking', 'BOLAO-B5-TESTE Corrida',
       'BOLAO-B5-TESTE Concorrencia', 'BOLAO-B5-TESTE CLI',
     ]) {
-      await pool.query('DELETE FROM bolao_editions WHERE (name, season) = ($1, $2)', [name, '2099']);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM bolao_editions WHERE (name, season) = ($1, $2)', [name, '2099']);
     }
-    await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [[USER_A, USER_B, USER_C]]);
-    await pool.query('DELETE FROM users WHERE email IN ($1, $2, $3)', [
+    await queryWithDeadlockRetry(pool, 'DELETE FROM users WHERE id = ANY($1::uuid[])', [[USER_A, USER_B, USER_C]]);
+    await queryWithDeadlockRetry(pool, 'DELETE FROM users WHERE email IN ($1, $2, $3)', [
       'bolao-b5-zeca@exemplo.local',
       'bolao-b5-beto@exemplo.local',
       'bolao-b5-rui@exemplo.local',
@@ -411,7 +412,7 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
     expect(scheduled.results_recorded).toBe(0);
     expect(scheduled.scoring?.matches_total).toBe(0);
     const row = await matchRow(
-      (await pool.query<{ id: string }>(
+      (await queryWithDeadlockRetry<{ id: string }>(pool,
         `SELECT id FROM bolao_matches WHERE edition_id = $1`,
         [editionGatilho],
       )).rows[0].id,
@@ -474,7 +475,7 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
     expect(corrected.results_recorded).toBe(1);
     expect(corrected.scoring?.matches_corrected).toBe(1);
     expect(corrected.scoring?.points_adjusted).toBe(-7);
-    const rows = await pool.query<{ user_id: string; points_total: number }>(
+    const rows = await queryWithDeadlockRetry<{ user_id: string; points_total: number }>(pool,
       `SELECT p.user_id, s.points_total FROM bolao_scoring s
         JOIN bolao_predictions p ON p.id = s.prediction_id
        WHERE p.match_id = $1`,
@@ -485,7 +486,7 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
     expect(byUser.get(USER_B)).toBe(3);
     // Histórico: 2 originais intactos + 2 ajustes (seq 1).
     expect(await countHistory(matchGatilho)).toBe(4);
-    const seqs = await pool.query<{ adjustment_seq: number }>(
+    const seqs = await queryWithDeadlockRetry<{ adjustment_seq: number }>(pool,
       'SELECT adjustment_seq FROM bolao_points_history WHERE match_id = $1 ORDER BY adjustment_seq',
       [matchGatilho],
     );
@@ -511,7 +512,7 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
     expect(first.scoring?.matches_skipped).toBe(1);
     expect(first.scoring?.skipped_reason).toMatch(/draft/);
     matchDraft = (
-      await pool.query<{ id: string }>(`SELECT id FROM bolao_matches WHERE edition_id = $1`, [editionDraft])
+      await queryWithDeadlockRetry<{ id: string }>(pool, `SELECT id FROM bolao_matches WHERE edition_id = $1`, [editionDraft])
     ).rows[0].id;
     expect(await countScoring(matchDraft)).toBe(0);
 
@@ -594,14 +595,14 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
         'BOLAO-B5-TESTE Transicoes B',
         'BOLAO-B5-TESTE Transicoes C',
       ]) {
-        await pool.query('DELETE FROM bolao_editions WHERE (name, season) = ($1, $2)', [name, '2099']);
+        await queryWithDeadlockRetry(pool, 'DELETE FROM bolao_editions WHERE (name, season) = ($1, $2)', [name, '2099']);
       }
     }
   });
 
   it("(e) endpoints admin de edições e 'closed' bloqueia palpite novo", async () => {
     // Jogo agendado (kickoff em 2099) na edição 'draft'.
-    const { rows } = await pool.query<{ id: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO bolao_matches (edition_id, round, home_team, away_team, kickoff_at)
        VALUES ($1, 1, 'Vasco', 'Madureira', '2099-01-13T19:00:00.000Z') RETURNING id`,
       [editionAdmin],
@@ -691,7 +692,7 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
     // O jogo deixa de ser 'finished' (só por manipulação direta no
     // banco — o sync nunca reverte): os pontos somem do ranking,
     // mas os usuários continuam aparecendo (com 0).
-    await pool.query(`UPDATE bolao_matches SET status = 'scheduled' WHERE id = $1`, [matchGatilho]);
+    await queryWithDeadlockRetry(pool, `UPDATE bolao_matches SET status = 'scheduled' WHERE id = $1`, [matchGatilho]);
     const gone = await app.inject({
       method: 'GET', url: `/bolao/ranking?edition_id=${editionGatilho}&limit=21`,
     });
@@ -702,7 +703,7 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
     expect(totalsGone).toEqual([0, 0]);
 
     // Voltando a 'finished', os pontos voltam sem re-apurar.
-    await pool.query(`UPDATE bolao_matches SET status = 'finished' WHERE id = $1`, [matchGatilho]);
+    await queryWithDeadlockRetry(pool, `UPDATE bolao_matches SET status = 'finished' WHERE id = $1`, [matchGatilho]);
     const back = await app.inject({
       method: 'GET', url: `/bolao/ranking?edition_id=${editionGatilho}&limit=22`,
     });
@@ -715,7 +716,7 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
   });
 
   it('(g) usuário só com palpite tardio aparece no ranking com 0', async () => {
-    const { rows } = await pool.query<{ id: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO bolao_matches (edition_id, round, home_team, away_team, kickoff_at, status, home_score, away_score)
        VALUES ($1, 1, 'Vasco', 'Madureira', '2027-01-13T19:00:00.000Z', 'finished', 2, 1) RETURNING id`,
       [editionRanking],
@@ -745,7 +746,7 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
   });
 
   it('(h) corrida B3↔B4: palpite editado enquanto o jogo vira finished é recusado', async () => {
-    const { rows } = await pool.query<{ id: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO bolao_matches (edition_id, round, home_team, away_team, kickoff_at)
        VALUES ($1, 1, 'Vasco', 'Madureira', '2099-01-13T19:00:00.000Z') RETURNING id`,
       [editionCorrida],
@@ -799,7 +800,7 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
   });
 
   it('(i) apuração concorrente: 5 chamadas simultâneas, uma apura, sem duplicata', async () => {
-    const { rows } = await pool.query<{ id: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO bolao_matches (edition_id, round, home_team, away_team, kickoff_at, status, home_score, away_score)
        VALUES ($1, 1, 'Vasco', 'Madureira', '2027-01-13T19:00:00.000Z', 'finished', 2, 1) RETURNING id`,
       [editionConcorrencia],
@@ -822,7 +823,7 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
   });
 
   it("(j) CLI recusa edição 'draft' e apura depois da abertura", { timeout: 60000 }, async () => {
-    const { rows } = await pool.query<{ id: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO bolao_matches (edition_id, round, home_team, away_team, kickoff_at, status, home_score, away_score)
        VALUES ($1, 1, 'Vasco', 'Madureira', '2027-01-13T19:00:00.000Z', 'finished', 2, 1) RETURNING id`,
       [editionCli],

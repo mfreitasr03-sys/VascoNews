@@ -29,6 +29,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
+import { queryWithDeadlockRetry } from '../src/db-retry.js';
+import { safeConnectionErrorDetail } from './global-setup.js';
 import {
   createMovimentacao,
   isClosedStatus,
@@ -125,10 +127,10 @@ describe('validateMercadoInput', () => {
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`mercado.test: Postgres indisponivel (${String(err)}); testes pulados`);
+    console.warn(`mercado.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes pulados`);
     return false;
   } finally {
     await pool.end();
@@ -148,7 +150,7 @@ async function applyMigrations(pool: pg.Pool): Promise<void> {
     const sql = readFileSync(path.join(dir, file), 'utf8');
     for (let attempt = 0; ; attempt++) {
       try {
-        await pool.query(sql);
+        await queryWithDeadlockRetry(pool, sql);
         break;
       } catch (err) {
         const code = (err as { code?: string })?.code;
@@ -171,7 +173,7 @@ describe.skipIf(!dbAvailable)('mercado — integração com Postgres e rotas', (
   let app: any;
 
   async function cleanup(): Promise<void> {
-    await pool.query('DELETE FROM mercado_movimentacoes WHERE player_name LIKE $1', [
+    await queryWithDeadlockRetry(pool, 'DELETE FROM mercado_movimentacoes WHERE player_name LIKE $1', [
       `${MARK}%`,
     ]);
   }
@@ -212,11 +214,11 @@ describe.skipIf(!dbAvailable)('mercado — integração com Postgres e rotas', (
     const saindoNegociando = await make('SaindoNegociando', 'saindo', 'negociando');
 
     // Atualização controlada: sondado mais recente que negociando.
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       `UPDATE mercado_movimentacoes SET updated_at = now() - interval '2 hours' WHERE id = $1`,
       [negociando.id],
     );
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       `UPDATE mercado_movimentacoes SET updated_at = now() - interval '1 hour' WHERE id = $1`,
       [sondado.id],
     );

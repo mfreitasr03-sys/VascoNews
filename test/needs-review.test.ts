@@ -12,6 +12,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
+import { queryWithDeadlockRetry } from '../src/db-retry.js';
+import { safeConnectionErrorDetail } from './global-setup.js';
 import { upsertScore } from '../src/intelligence/store.js';
 
 const DATABASE_URL =
@@ -20,10 +22,10 @@ const DATABASE_URL =
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`needs-review.test: Postgres indisponivel (${String(err)}); testes pulados`);
+    console.warn(`needs-review.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes pulados`);
     return false;
   } finally {
     await pool.end();
@@ -38,7 +40,7 @@ describe.skipIf(!dbAvailable)('article_scores.needs_review (Postgres real)', () 
   let sourceId: string;
 
   async function readFlag(): Promise<boolean> {
-    const { rows } = await pool.query<{ needs_review: boolean }>(
+    const { rows } = await queryWithDeadlockRetry<{ needs_review: boolean }>(pool,
       'SELECT needs_review FROM article_scores WHERE article_id = $1',
       [articleId],
     );
@@ -64,11 +66,11 @@ describe.skipIf(!dbAvailable)('article_scores.needs_review (Postgres real)', () 
       path.resolve(process.cwd(), 'db', 'migrations', '003_needs_review.sql'),
       'utf8',
     );
-    await pool.query(migration);
+    await queryWithDeadlockRetry(pool, migration);
     // Fonte PRÓPRIA do teste (não depende do seed: banco virgem
     // migrate-only não tem fontes).
     const stamp = Date.now();
-    const { rows: srcs } = await pool.query<{ id: string }>(
+    const { rows: srcs } = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO sources (slug, name, type, feed_url, site_url, active)
        VALUES ($1, 'Fonte de teste needs-review', 'rss',
                'https://exemplo-teste.invalid/feed/', 'https://exemplo-teste.invalid/', false)
@@ -77,7 +79,7 @@ describe.skipIf(!dbAvailable)('article_scores.needs_review (Postgres real)', () 
     );
     sourceId = srcs[0].id;
     const url = `https://exemplo.com/needs-review-${stamp}`;
-    const { rows } = await pool.query<{ id: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO articles
          (source_id, url, url_hash, title, excerpt, title_norm)
        VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
@@ -94,8 +96,8 @@ describe.skipIf(!dbAvailable)('article_scores.needs_review (Postgres real)', () 
   });
 
   afterAll(async () => {
-    await pool.query('DELETE FROM articles WHERE id = $1', [articleId]);
-    if (sourceId) await pool.query('DELETE FROM sources WHERE id = $1', [sourceId]);
+    await queryWithDeadlockRetry(pool, 'DELETE FROM articles WHERE id = $1', [articleId]);
+    if (sourceId) await queryWithDeadlockRetry(pool, 'DELETE FROM sources WHERE id = $1', [sourceId]);
     await pool.end();
   });
 

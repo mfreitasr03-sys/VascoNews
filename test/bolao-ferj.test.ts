@@ -80,6 +80,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
+import { queryWithDeadlockRetry } from '../src/db-retry.js';
+import { safeConnectionErrorDetail } from './global-setup.js';
 import {
   createFerjClient,
   parseFerjMatchesPage,
@@ -527,10 +529,10 @@ describe('bolão B2.1 — cliente FERJ (sem rede)', () => {
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`bolao-ferj.test: Postgres indisponivel (${String(err)}); testes pulados`);
+    console.warn(`bolao-ferj.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes pulados`);
     return false;
   } finally {
     await pool.end();
@@ -550,7 +552,7 @@ async function applyMigrations(pool: pg.Pool): Promise<void> {
 async function applySqlWithRetry(pool: pg.Pool, sql: string): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      await pool.query(sql);
+      await queryWithDeadlockRetry(pool, sql);
       return;
     } catch (err) {
       const msg = String(err);
@@ -587,8 +589,8 @@ describe.skipIf(!dbAvailable)('bolão B2.1 — migration + sync + HTTP (Postgres
   });
 
   afterAll(async () => {
-    await pool.query('DELETE FROM bolao_editions WHERE name LIKE $1', ['BOLAO-FERJ-TESTE%']);
-    await pool.query(
+    await queryWithDeadlockRetry(pool, 'DELETE FROM bolao_editions WHERE name LIKE $1', ['BOLAO-FERJ-TESTE%']);
+    await queryWithDeadlockRetry(pool,
       'DELETE FROM bolao_editions WHERE name = $1 AND season = $2',
       [SEED_EDITION_NAME, SEED_EDITION_SEASON],
     );
@@ -603,12 +605,12 @@ describe.skipIf(!dbAvailable)('bolão B2.1 — migration + sync + HTTP (Postgres
     );
     await applySqlWithRetry(pool, sql);
     await applySqlWithRetry(pool, sql);
-    const nullable = await pool.query<{ is_nullable: string }>(
+    const nullable = await queryWithDeadlockRetry<{ is_nullable: string }>(pool,
       `SELECT is_nullable FROM information_schema.columns
         WHERE table_name = 'bolao_matches' AND column_name = 'kickoff_at'`,
     );
     expect(nullable.rows[0].is_nullable).toBe('YES');
-    const cols = await pool.query<{ column_name: string }>(
+    const cols = await queryWithDeadlockRetry<{ column_name: string }>(pool,
       `SELECT column_name FROM information_schema.columns
         WHERE table_name = 'bolao_matches'
           AND column_name IN ('kickoff_date', 'ferj_key', 'venue')
@@ -619,26 +621,26 @@ describe.skipIf(!dbAvailable)('bolão B2.1 — migration + sync + HTTP (Postgres
       { column_name: 'kickoff_date' },
       { column_name: 'venue' },
     ]);
-    const idx = await pool.query<{ n: string }>(
+    const idx = await queryWithDeadlockRetry<{ n: string }>(pool,
       `SELECT COUNT(*) AS n FROM pg_indexes
         WHERE tablename = 'bolao_matches'
           AND indexname = 'idx_bolao_matches_edition_ferj_key'`,
     );
     expect(Number(idx.rows[0].n)).toBe(1);
     // A chave UNIQUE recusa duplicata na mesma edição.
-    const edition = await pool.query<{ id: string }>(
+    const edition = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO bolao_editions (name, season, status)
        VALUES ('BOLAO-FERJ-TESTE Unica', '2099', 'draft') RETURNING id`,
       [],
     );
     const editionId = edition.rows[0].id;
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       `INSERT INTO bolao_matches (edition_id, round, home_team, away_team, kickoff_date, ferj_key)
        VALUES ($1, 1, 'Vasco da Gama', 'Madureira', '2027-01-13', '2027-01-13|vasco da gama|madureira')`,
       [editionId],
     );
     await expect(
-      pool.query(
+      queryWithDeadlockRetry(pool,
         `INSERT INTO bolao_matches (edition_id, round, home_team, away_team, kickoff_date, ferj_key)
          VALUES ($1, 1, 'Vasco da Gama', 'Madureira', '2027-01-13', '2027-01-13|vasco da gama|madureira')`,
         [editionId],
@@ -662,7 +664,7 @@ describe.skipIf(!dbAvailable)('bolão B2.1 — migration + sync + HTTP (Postgres
     expect(summary.requests_used).toBe(1);
     expect(summary.requests_remaining).toBeNull();
 
-    const matches = await pool.query<{
+    const matches = await queryWithDeadlockRetry<{
       round: number;
       home_team: string;
       away_team: string;
@@ -672,7 +674,7 @@ describe.skipIf(!dbAvailable)('bolão B2.1 — migration + sync + HTTP (Postgres
       venue: string | null;
       ferj_key: string;
       status: string;
-    }>(
+    }>(pool,
       `SELECT round, home_team, away_team, kickoff_at, kickoff_date, venue, ferj_key, m.status
          FROM bolao_matches m JOIN bolao_editions e ON e.id = m.edition_id
         WHERE e.name = $1 AND e.season = $2 ORDER BY kickoff_date`,
@@ -716,7 +718,7 @@ describe.skipIf(!dbAvailable)('bolão B2.1 — migration + sync + HTTP (Postgres
     // F5: a 2ª rodada não muda nada na semente (já existe, rodada e
     // estádio iguais) — re-toque sem mudança NÃO conta como upsert.
     expect(second.matches_upserted).toBe(0);
-    const counts = await pool.query<{ n: string }>(
+    const counts = await queryWithDeadlockRetry<{ n: string }>(pool,
       `SELECT COUNT(*) AS n FROM bolao_matches m
         JOIN bolao_editions e ON e.id = m.edition_id
        WHERE e.name = $1 AND e.season = $2`,
@@ -742,12 +744,12 @@ describe.skipIf(!dbAvailable)('bolão B2.1 — migration + sync + HTTP (Postgres
     // 1 mês + 7 dias (backfill F7 — hoje 12/01, em temporada).
     expect(summary.requests_used).toBe(8);
 
-    const edition = await pool.query<{ id: string }>(
+    const edition = await queryWithDeadlockRetry<{ id: string }>(pool,
       'SELECT id FROM bolao_editions WHERE name = $1 AND season = $2',
       [SEED_EDITION_NAME, SEED_EDITION_SEASON],
     );
     const editionId = edition.rows[0].id;
-    const matches = await pool.query<{
+    const matches = await queryWithDeadlockRetry<{
       home_team: string;
       away_team: string;
       status: string;
@@ -757,7 +759,7 @@ describe.skipIf(!dbAvailable)('bolão B2.1 — migration + sync + HTTP (Postgres
       kickoff_at: string | null;
       kickoff_date: string;
       round: number;
-    }>(
+    }>(pool,
       `SELECT home_team, away_team, status, home_score, away_score,
               result_source, kickoff_at, kickoff_date, round
          FROM bolao_matches WHERE edition_id = $1 ORDER BY kickoff_date, home_team`,
@@ -809,11 +811,11 @@ describe.skipIf(!dbAvailable)('bolão B2.1 — migration + sync + HTTP (Postgres
       today: '2027-01-12',
     });
     expectSyncOk(summary);
-    const rows = await pool.query<{
+    const rows = await queryWithDeadlockRetry<{
       kickoff_date: string | Date;
       kickoff_at: string | Date | null;
       ferj_key: string;
-    }>(
+    }>(pool,
       `SELECT m.kickoff_date, m.kickoff_at, m.ferj_key FROM bolao_matches m
         JOIN bolao_editions e ON e.id = m.edition_id
        WHERE e.name = $1 AND e.season = $2
@@ -845,7 +847,7 @@ describe.skipIf(!dbAvailable)('bolão B2.1 — migration + sync + HTTP (Postgres
     expect(summary.fixtures_fetched).toBe(0);
     expect(summary.matches_upserted).toBe(0);
     expect(summary.results_recorded).toBe(0);
-    const counts = await pool.query<{ n: string }>(
+    const counts = await queryWithDeadlockRetry<{ n: string }>(pool,
       `SELECT COUNT(*) AS n FROM bolao_matches m
         JOIN bolao_editions e ON e.id = m.edition_id
        WHERE e.name = $1 AND e.season = $2`,
@@ -868,7 +870,7 @@ describe.skipIf(!dbAvailable)('bolão B2.1 — migration + sync + HTTP (Postgres
     expect(summary.ok).toBe(false);
     expect(summary.error).toMatch(/layout/);
     expect(summary.skipped_blocks).toBe(2);
-    const counts = await pool.query<{ n: string }>(
+    const counts = await queryWithDeadlockRetry<{ n: string }>(pool,
       `SELECT COUNT(*) AS n FROM bolao_matches m
         JOIN bolao_editions e ON e.id = m.edition_id
        WHERE e.name = $1 AND e.season = $2`,
@@ -892,7 +894,7 @@ describe.skipIf(!dbAvailable)('bolão B2.1 — migration + sync + HTTP (Postgres
     expect(inSeason.ok).toBe(false);
     expect(inSeason.error).toMatch(/temporada|layout/i);
     expect(inSeason.fixtures_fetched).toBe(0);
-    const counts = await pool.query<{ n: string }>(
+    const counts = await queryWithDeadlockRetry<{ n: string }>(pool,
       `SELECT COUNT(*) AS n FROM bolao_matches m
         JOIN bolao_editions e ON e.id = m.edition_id
        WHERE e.name = $1 AND e.season = $2`,
@@ -965,17 +967,17 @@ describe.skipIf(!dbAvailable)('bolão B2.1 — migration + sync + HTTP (Postgres
     expect(summary.requests_used).toBe(8);
     expect(fake.dayCalls.map((c) => c.day)).toEqual([13, 14, 15, 16, 17, 18, 19]);
 
-    const edition = await pool.query<{ id: string }>(
+    const edition = await queryWithDeadlockRetry<{ id: string }>(pool,
       'SELECT id FROM bolao_editions WHERE name = $1 AND season = $2',
       [SEED_EDITION_NAME, SEED_EDITION_SEASON],
     );
-    const vascoMad = await pool.query<{
+    const vascoMad = await queryWithDeadlockRetry<{
       status: string;
       home_score: number | null;
       away_score: number | null;
       result_source: string | null;
       kickoff_date: string | Date;
-    }>(
+    }>(pool,
       `SELECT status, home_score, away_score, result_source, kickoff_date
          FROM bolao_matches WHERE edition_id = $1
            AND home_team ILIKE '%Vasco%' AND away_team ILIKE '%Madureira%'`,
@@ -1031,7 +1033,7 @@ describe.skipIf(!dbAvailable)('bolão B2.1 — migration + sync + HTTP (Postgres
     expect(statusNoToken.statusCode).toBe(401);
 
     // Edição própria do teste HTTP.
-    const edition = await pool.query<{ id: string }>(
+    const edition = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO bolao_editions (name, season, status)
        VALUES ('BOLAO-FERJ-TESTE HTTP', '2099', 'draft') RETURNING id`,
       [],

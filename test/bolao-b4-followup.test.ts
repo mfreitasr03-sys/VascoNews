@@ -34,6 +34,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
+import { queryWithDeadlockRetry } from '../src/db-retry.js';
+import { safeConnectionErrorDetail } from './global-setup.js';
 import { execFileSync } from 'node:child_process';
 import { scoreBolaoMatch, scoreBolaoEdition } from '../src/bolao/score.js';
 import { openBolaoEdition, closeBolaoEdition } from '../src/bolao/editions.js';
@@ -44,10 +46,10 @@ const DATABASE_URL =
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`bolao-b4-followup.test: Postgres indisponivel (${String(err)}); testes pulados`);
+    console.warn(`bolao-b4-followup.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes pulados`);
     return false;
   } finally {
     await pool.end();
@@ -67,7 +69,7 @@ async function applyMigrations(pool: pg.Pool): Promise<void> {
 async function applySqlWithRetry(pool: pg.Pool, sql: string): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      await pool.query(sql);
+      await queryWithDeadlockRetry(pool, sql);
       return;
     } catch (err) {
       const msg = String(err);
@@ -119,7 +121,7 @@ describe.skipIf(!dbAvailable)('bolão B4 follow-up — correção --force (Postg
 
   async function insertUser(email: string): Promise<string> {
     const { rows } = await queryWithRetry(() =>
-      pool.query<{ id: string }>('INSERT INTO users (email) VALUES ($1) RETURNING id', [email]),
+      queryWithDeadlockRetry<{ id: string }>(pool, 'INSERT INTO users (email) VALUES ($1) RETURNING id', [email]),
     );
     return rows[0].id;
   }
@@ -133,7 +135,7 @@ describe.skipIf(!dbAvailable)('bolão B4 follow-up — correção --force (Postg
     extraParams: unknown[] = [],
   ): Promise<string> {
     const { rows } = await queryWithRetry(() =>
-      pool.query<{ id: string }>(
+      queryWithDeadlockRetry<{ id: string }>(pool,
         `INSERT INTO bolao_matches (edition_id, round, home_team, away_team, kickoff_at ${extra})
          VALUES ($1, $2, $3, $4, $5 ${extraParams.map((_, i) => `, $${6 + i}`).join('')}) RETURNING id`,
         [editionId, round, homeTeam, awayTeam, kickoffAt, ...extraParams],
@@ -150,7 +152,7 @@ describe.skipIf(!dbAvailable)('bolão B4 follow-up — correção --force (Postg
     updatedAt: string,
   ): Promise<string> {
     const { rows } = await queryWithRetry(() =>
-      pool.query<{ id: string }>(
+      queryWithDeadlockRetry<{ id: string }>(pool,
         `INSERT INTO bolao_predictions (user_id, match_id, home_score, away_score, updated_at)
          VALUES ($1, $2, $3, $4, $5) RETURNING id`,
         [userId, matchId, homeScore, awayScore, updatedAt],
@@ -161,7 +163,7 @@ describe.skipIf(!dbAvailable)('bolão B4 follow-up — correção --force (Postg
 
   async function correctResult(matchId: string, homeScore: number, awayScore: number): Promise<void> {
     await queryWithRetry(() =>
-      pool.query('UPDATE bolao_matches SET home_score = $2, away_score = $3 WHERE id = $1', [
+      queryWithDeadlockRetry(pool, 'UPDATE bolao_matches SET home_score = $2, away_score = $3 WHERE id = $1', [
         matchId,
         homeScore,
         awayScore,
@@ -170,7 +172,7 @@ describe.skipIf(!dbAvailable)('bolão B4 follow-up — correção --force (Postg
   }
 
   async function countScoring(matchId: string): Promise<number> {
-    const { rows } = await pool.query<{ n: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ n: string }>(pool,
       `SELECT COUNT(*) AS n FROM bolao_scoring s
         JOIN bolao_predictions p ON p.id = s.prediction_id
        WHERE p.match_id = $1`,
@@ -180,7 +182,7 @@ describe.skipIf(!dbAvailable)('bolão B4 follow-up — correção --force (Postg
   }
 
   async function countHistory(matchId: string): Promise<number> {
-    const { rows } = await pool.query<{ n: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ n: string }>(pool,
       'SELECT COUNT(*) AS n FROM bolao_points_history WHERE match_id = $1',
       [matchId],
     );
@@ -188,19 +190,19 @@ describe.skipIf(!dbAvailable)('bolão B4 follow-up — correção --force (Postg
   }
 
   async function scoringOf(predictionId: string) {
-    const { rows } = await pool.query<{
+    const { rows } = await queryWithDeadlockRetry<{
       points_total: number;
       points_score: number;
       points_winner: number;
       points_scorer: number;
-    }>('SELECT points_total, points_score, points_winner, points_scorer FROM bolao_scoring WHERE prediction_id = $1', [
+    }>(pool, 'SELECT points_total, points_score, points_winner, points_scorer FROM bolao_scoring WHERE prediction_id = $1', [
       predictionId,
     ]);
     return rows[0] ?? null;
   }
 
   async function historyOf(matchId: string) {
-    const { rows } = await pool.query<{
+    const { rows } = await queryWithDeadlockRetry<{
       id: string;
       prediction_id: string;
       adjustment_seq: number;
@@ -208,7 +210,7 @@ describe.skipIf(!dbAvailable)('bolão B4 follow-up — correção --force (Postg
       points_score: number;
       points_winner: number;
       scored_at: string;
-    }>(
+    }>(pool,
       `SELECT id, prediction_id, adjustment_seq, points_total, points_score, points_winner, scored_at
          FROM bolao_points_history WHERE match_id = $1
         ORDER BY adjustment_seq ASC, prediction_id ASC`,
@@ -221,15 +223,15 @@ describe.skipIf(!dbAvailable)('bolão B4 follow-up — correção --force (Postg
     pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
     await applyMigrations(pool);
 
-    await pool.query('DELETE FROM bolao_editions WHERE (name, season) = ($1, $2)', [EDITION_NAME, EDITION_SEASON]);
-    await pool.query('DELETE FROM users WHERE email IN ($1, $2, $3, $4)', [
+    await queryWithDeadlockRetry(pool, 'DELETE FROM bolao_editions WHERE (name, season) = ($1, $2)', [EDITION_NAME, EDITION_SEASON]);
+    await queryWithDeadlockRetry(pool, 'DELETE FROM users WHERE email IN ($1, $2, $3, $4)', [
       'bolao-b4f-zeca@exemplo.local',
       'bolao-b4f-beto@exemplo.local',
       'bolao-b4f-rui@exemplo.local',
       'bolao-b4f-duca@exemplo.local',
     ]);
 
-    const edition = await pool.query<{ id: string }>(
+    const edition = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO bolao_editions (name, season, status) VALUES ($1, $2, 'draft') RETURNING id`,
       [EDITION_NAME, EDITION_SEASON],
     );
@@ -289,9 +291,9 @@ describe.skipIf(!dbAvailable)('bolão B4 follow-up — correção --force (Postg
 
   afterAll(async () => {
     if (editionId) {
-      await pool.query('DELETE FROM bolao_editions WHERE id = $1', [editionId]);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM bolao_editions WHERE id = $1', [editionId]);
     }
-    await pool.query('DELETE FROM users WHERE email IN ($1, $2, $3, $4)', [
+    await queryWithDeadlockRetry(pool, 'DELETE FROM users WHERE email IN ($1, $2, $3, $4)', [
       'bolao-b4f-zeca@exemplo.local',
       'bolao-b4f-beto@exemplo.local',
       'bolao-b4f-rui@exemplo.local',

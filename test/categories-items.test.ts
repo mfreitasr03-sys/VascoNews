@@ -18,6 +18,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import pg from 'pg';
+import { queryWithDeadlockRetry } from '../src/db-retry.js';
+import { safeConnectionErrorDetail } from './global-setup.js';
 import { loadIntelligenceConfig } from '../src/intelligence/config.js';
 import { classifyCategories } from '../src/intelligence/categories.js';
 
@@ -173,10 +175,10 @@ const DATABASE_URL = process.env.DATABASE_URL ?? 'postgres://vasco:CHANGE_ME@loc
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`categories-items.test: Postgres indisponivel (${String(err)}); testes de DB pulados`);
+    console.warn(`categories-items.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes de DB pulados`);
     return false;
   } finally {
     await pool.end();
@@ -202,25 +204,25 @@ describe.skipIf(!dbAvailable)('migration 005 (Postgres real)', () => {
   afterAll(async () => {
     // Limpeza: remove só o artigo/fonte de teste; as categorias ficam no
     // estado final desejado (7 slugs, sem `geral`, Mercado renomeado).
-    await pool.query('DELETE FROM articles WHERE url = $1', [testArticleUrl]);
-    await pool.query('DELETE FROM sources WHERE slug = $1', [testSourceSlug]);
+    await queryWithDeadlockRetry(pool, 'DELETE FROM articles WHERE url = $1', [testArticleUrl]);
+    await queryWithDeadlockRetry(pool, 'DELETE FROM sources WHERE slug = $1', [testSourceSlug]);
     await pool.end();
   });
 
   it('reatribui `geral` -> `outros` sem apagar artigos; remove `geral`; renomeia Mercado', async () => {
     // Estado pré-migração: recria a linha `geral` (a 005 já pode ter rodado)
     // e um artigo com vínculo em `geral` E em `outros` (o caso do ON CONFLICT).
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       `INSERT INTO categories (slug, name) VALUES ('geral', 'Geral') ON CONFLICT (slug) DO NOTHING`,
     );
-    const src = await pool.query<{ id: string }>(
+    const src = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO sources (slug, name, type, feed_url, site_url, active)
        VALUES ($1, $2, 'rss', 'https://exemplo-teste.invalid/feed/', 'https://exemplo-teste.invalid/', false)
        ON CONFLICT (slug) DO UPDATE SET slug = EXCLUDED.slug RETURNING id`,
       [testSourceSlug, 'Fonte de teste (categorias-items)'],
     );
     const urlHash = createHash('sha256').update(testArticleUrl).digest('hex');
-    const art = await pool.query<{ id: string }>(
+    const art = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO articles (source_id, url, url_hash, title, excerpt, title_norm)
        VALUES ($1, $2, $3, 'Artigo de teste da migration 005', '', 'artigo de teste da migration 005')
        ON CONFLICT (url_hash) DO NOTHING RETURNING id`,
@@ -228,8 +230,8 @@ describe.skipIf(!dbAvailable)('migration 005 (Postgres real)', () => {
     );
     const articleId =
       art.rows[0]?.id ??
-      (await pool.query<{ id: string }>('SELECT id FROM articles WHERE url = $1', [testArticleUrl])).rows[0].id;
-    await pool.query(
+      (await queryWithDeadlockRetry<{ id: string }>(pool, 'SELECT id FROM articles WHERE url = $1', [testArticleUrl])).rows[0].id;
+    await queryWithDeadlockRetry(pool,
       `INSERT INTO article_categories (article_id, category_id)
        SELECT $1, id FROM categories WHERE slug IN ('geral', 'outros')
        ON CONFLICT DO NOTHING`,
@@ -238,10 +240,10 @@ describe.skipIf(!dbAvailable)('migration 005 (Postgres real)', () => {
 
     // Aplica a 005 duas vezes: a 2ª é no-op (idempotência).
     const sql005 = readMigration('005_categories_padrao.sql');
-    await pool.query(sql005);
-    await pool.query(sql005);
+    await queryWithDeadlockRetry(pool, sql005);
+    await queryWithDeadlockRetry(pool, sql005);
 
-    const cats = await pool.query<{ slug: string; name: string }>(
+    const cats = await queryWithDeadlockRetry<{ slug: string; name: string }>(pool,
       'SELECT slug, name FROM categories ORDER BY slug',
     );
     expect(cats.rows.map((r) => r.slug)).toEqual([
@@ -255,7 +257,7 @@ describe.skipIf(!dbAvailable)('migration 005 (Postgres real)', () => {
     ]);
     expect(cats.rows.find((r) => r.slug === 'mercado-da-bola')?.name).toBe('Mercado');
 
-    const links = await pool.query<{ slug: string }>(
+    const links = await queryWithDeadlockRetry<{ slug: string }>(pool,
       `SELECT c.slug FROM article_categories ac
         JOIN categories c ON c.id = ac.category_id
        WHERE ac.article_id = $1 ORDER BY c.slug`,
@@ -263,7 +265,7 @@ describe.skipIf(!dbAvailable)('migration 005 (Postgres real)', () => {
     );
     expect(links.rows.map((r) => r.slug)).toEqual(['outros']);
 
-    const artStillThere = await pool.query<{ n: string }>(
+    const artStillThere = await queryWithDeadlockRetry<{ n: string }>(pool,
       'SELECT COUNT(*) AS n FROM articles WHERE id = $1',
       [articleId],
     );
@@ -275,14 +277,14 @@ describe.skipIf(!dbAvailable)('migration 005 (Postgres real)', () => {
   // explícito alinhado ao do execFileSync (60 s).
   it('seed não reintroduz `geral` (roda o seed de verdade)', { timeout: 90_000 }, async () => {
     // Auto-suficiente: aplica a 005 aqui (não depende do teste anterior).
-    await pool.query(readMigration('005_categories_padrao.sql'));
+    await queryWithDeadlockRetry(pool, readMigration('005_categories_padrao.sql'));
     execFileSync('npx', ['tsx', 'src/seed.ts'], {
       cwd: process.cwd(),
       env: { ...process.env, DATABASE_URL },
       timeout: 60000,
       stdio: 'pipe',
     });
-    const cats = await pool.query<{ slug: string }>('SELECT slug FROM categories ORDER BY slug');
+    const cats = await queryWithDeadlockRetry<{ slug: string }>(pool, 'SELECT slug FROM categories ORDER BY slug');
     expect(cats.rows.map((r) => r.slug)).toEqual([
       'base',
       'bastidores',

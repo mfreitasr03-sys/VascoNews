@@ -16,16 +16,27 @@
 //       mascara 23505;
 //   (e) integração: deadlock REAL entre duas transações que travam
 //       as mesmas linhas em ordem inversa — as duas concluem, sem
-//       erro vazando, e o estado final é consistente.
+//       erro vazando, e o estado final é consistente. A tabela do
+//       teste tem nome único por rodada e sofre DROP no afterAll
+//       (não fica resíduo no banco; rodadas paralelas não colidem).
+// O probe de disponibilidade imprime só o código do erro
+// (safeConnectionErrorDetail), nunca a URL/senha — mesmo padrão do
+// global-setup (PR #60), estendido a todos os testes de integração.
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomInt } from 'node:crypto';
 import pg from 'pg';
+import { safeConnectionErrorDetail } from './global-setup.js';
 import {
   isDeadlockError,
   queryWithDeadlockRetry,
+  READ_DEADLOCK_RETRY_OPTIONS,
   withDeadlockRetry,
 } from '../src/db-retry.js';
+import { isArticleTakenDown, isVideoTakenDown } from '../src/ingest/takedowns.js';
+import { hasSameTitleVideo, storeVideo, type NormalizedVideo } from '../src/ingest/youtube-rss.js';
+import { classifyAll } from '../src/intelligence/run.js';
+import { loadIntelligenceConfig } from '../src/intelligence/config.js';
 
 const DATABASE_URL =
   process.env.DATABASE_URL ?? 'postgres://vasco:CHANGE_ME@localhost:5432/vasco_news';
@@ -154,6 +165,107 @@ describe('withDeadlockRetry — unidade', () => {
   });
 });
 
+// Leituras vizinhas (baixo risco da auditoria da PR #61): as
+// pré-checagens que ainda morriam por deadlock transitório agora
+// repetem com tentativas curtas, sem mudar a semântica.
+describe('leituras vizinhas — retry de deadlock', () => {
+  it('READ_DEADLOCK_RETRY_OPTIONS é o padrão curto do ranking', () => {
+    expect(READ_DEADLOCK_RETRY_OPTIONS).toEqual({
+      attempts: 5,
+      baseDelayMs: 25,
+      maxDelayMs: 500,
+    });
+  });
+
+  it('isArticleTakenDown/isVideoTakenDown repetem em deadlock e respondem', async () => {
+    for (const check of [isArticleTakenDown, isVideoTakenDown]) {
+      let calls = 0;
+      const fakePool = {
+        query: async () => {
+          calls++;
+          if (calls < 3) throw pgError('40P01');
+          return { rows: [{ n: '1' }], rowCount: 1 };
+        },
+      } as unknown as pg.Pool;
+      await expect(check(fakePool, 'ref')).resolves.toBe(true);
+      expect(calls).toBe(3);
+    }
+  });
+
+  it('isArticleTakenDown mantém o fail-open após esgotar as tentativas', async () => {
+    let calls = 0;
+    const fakePool = {
+      query: async () => {
+        calls++;
+        throw pgError('40P01');
+      },
+    } as unknown as pg.Pool;
+    await expect(isArticleTakenDown(fakePool, 'ref')).resolves.toBe(false);
+    expect(calls).toBe(READ_DEADLOCK_RETRY_OPTIONS.attempts);
+  });
+
+  it('pré-checagens do storeVideo repetem em deadlock (título e mesmo video_id)', async () => {
+    const video: NormalizedVideo = {
+      videoId: 'abcdefghijk',
+      channelId: 'UCteste',
+      channelSlug: 'canal-teste',
+      channelName: 'Canal Teste',
+      title: 'Vasco vence',
+      description: '',
+      thumbnailUrl: null,
+      url: 'https://www.youtube.com/watch?v=abcdefghijk',
+      publishedAt: new Date(),
+    };
+    let titleCalls = 0;
+    const titlePool = {
+      query: async () => {
+        titleCalls++;
+        if (titleCalls < 2) throw pgError('40001');
+        return { rows: [], rowCount: 0 };
+      },
+    } as unknown as pg.Pool;
+    await expect(hasSameTitleVideo(titlePool, video)).resolves.toBe(false);
+    expect(titleCalls).toBe(2);
+
+    let sameIdCalls = 0;
+    const dupPool = {
+      query: async (sql: string) => {
+        if (sql.includes('content_takedowns')) return { rows: [{ n: '0' }], rowCount: 1 };
+        sameIdCalls++;
+        if (sameIdCalls < 2) throw pgError('40P01');
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      },
+    } as unknown as pg.Pool;
+    await expect(storeVideo(dupPool, video)).resolves.toEqual({ status: 'dup' });
+    expect(sameIdCalls).toBe(2);
+  });
+
+  it('classifyAll repete a leitura inicial em deadlock (sem repetir a rodada)', async () => {
+    let articleCalls = 0;
+    const fakePool = {
+      query: async (sql: string) => {
+        if (sql.includes('FROM articles a JOIN sources')) {
+          articleCalls++;
+          if (articleCalls < 2) throw pgError('40P01');
+          return { rows: [], rowCount: 0 };
+        }
+        // spentTodayUsd
+        return { rows: [{ total: '0' }], rowCount: 1 };
+      },
+    } as unknown as pg.Pool;
+    const stats = await classifyAll(
+      fakePool as never,
+      loadIntelligenceConfig(),
+      null,
+      'none',
+      0,
+      false,
+    );
+    expect(stats.total).toBe(0);
+    expect(articleCalls).toBe(2);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Integração com Postgres real: deadlock de verdade, ordem inversa.
 // ---------------------------------------------------------------------------
@@ -161,10 +273,10 @@ describe('withDeadlockRetry — unidade', () => {
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`db-retry.test: Postgres indisponivel (${String(err)}); testes pulados`);
+    console.warn(`db-retry.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes pulados`);
     return false;
   } finally {
     await pool.end();
@@ -175,37 +287,28 @@ const dbAvailable = await probe();
 
 describe.skipIf(!dbAvailable)('withDeadlockRetry — deadlock real no Postgres', () => {
   let pool: pg.Pool;
-  // Linhas próprias por rodada: duas suítes no mesmo banco (carga
-  // pesada) não colidem.
+  // Tabela própria por rodada (nome único): duas suítes no mesmo
+  // banco (carga pesada) não colidem, e o afterAll pode dar DROP
+  // sem derrubar a rodada vizinha — antes a tabela compartilhada
+  // `deadlock_retry_probe` ficava para trás no banco de teste
+  // (achado de baixo risco da auditoria da PR #61).
+  const table = `deadlock_retry_probe_${process.pid}_${randomInt(0, 2_000_000_000).toString(16)}`;
   const base = randomInt(1_000_000, 2_000_000_000);
 
   beforeAll(async () => {
     pool = new pg.Pool({ connectionString: DATABASE_URL, max: 4 });
-    // CREATE TABLE IF NOT EXISTS pode colidir consigo mesmo em
-    // rodadas paralelas — retry curto, mesmo padrão das migrations.
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await pool.query(
-          'CREATE TABLE IF NOT EXISTS deadlock_retry_probe (id int PRIMARY KEY, v int NOT NULL)',
-        );
-        break;
-      } catch (err) {
-        const code = (err as { code?: string })?.code;
-        if ((code === '40P01' || code === '23505' || code === '42P07') && attempt < 5) {
-          await new Promise((r) => setTimeout(r, 200 * (attempt + 1)));
-          continue;
-        }
-        throw err;
-      }
-    }
-    await pool.query('INSERT INTO deadlock_retry_probe (id, v) VALUES ($1, 0), ($2, 0)', [
+    await queryWithDeadlockRetry(
+      pool,
+      `CREATE TABLE ${table} (id int PRIMARY KEY, v int NOT NULL)`,
+    );
+    await queryWithDeadlockRetry(pool, `INSERT INTO ${table} (id, v) VALUES ($1, 0), ($2, 0)`, [
       base,
       base + 1,
     ]);
   });
 
   afterAll(async () => {
-    await pool.query('DELETE FROM deadlock_retry_probe WHERE id IN ($1, $2)', [base, base + 1]);
+    await queryWithDeadlockRetry(pool, `DROP TABLE IF EXISTS ${table}`);
     await pool.end();
   });
 
@@ -227,14 +330,14 @@ describe.skipIf(!dbAvailable)('withDeadlockRetry — deadlock real no Postgres',
       try {
         await client.query('BEGIN');
         await client.query("SET LOCAL deadlock_timeout = '100ms'");
-        await client.query('UPDATE deadlock_retry_probe SET v = v + 10 WHERE id = $1', [
+        await client.query(`UPDATE ${table} SET v = v + 10 WHERE id = $1`, [
           base + 1,
         ]);
         if (bAttempts === 1) {
           releaseA();
           await gateB;
         }
-        await client.query('UPDATE deadlock_retry_probe SET v = v + 10 WHERE id = $1', [base]);
+        await client.query(`UPDATE ${table} SET v = v + 10 WHERE id = $1`, [base]);
         await client.query('COMMIT');
       } catch (err) {
         await client.query('ROLLBACK').catch(() => undefined);
@@ -249,10 +352,10 @@ describe.skipIf(!dbAvailable)('withDeadlockRetry — deadlock real no Postgres',
       try {
         await client.query('BEGIN');
         await client.query("SET LOCAL deadlock_timeout = '100ms'");
-        await client.query('UPDATE deadlock_retry_probe SET v = v + 1 WHERE id = $1', [base]);
+        await client.query(`UPDATE ${table} SET v = v + 1 WHERE id = $1`, [base]);
         await gateA;
         releaseB();
-        await client.query('UPDATE deadlock_retry_probe SET v = v + 1 WHERE id = $1', [
+        await client.query(`UPDATE ${table} SET v = v + 1 WHERE id = $1`, [
           base + 1,
         ]);
         await client.query('COMMIT');
@@ -275,8 +378,8 @@ describe.skipIf(!dbAvailable)('withDeadlockRetry — deadlock real no Postgres',
 
     // Estado final: cada transação somou exatamente uma vez em cada
     // linha (rollback inteiro da vítima, sem soma parcial/duplicada).
-    const { rows } = await pool.query<{ id: number; v: number }>(
-      'SELECT id, v FROM deadlock_retry_probe WHERE id IN ($1, $2) ORDER BY id',
+    const { rows } = await queryWithDeadlockRetry<{ id: number; v: number }>(pool,
+      `SELECT id, v FROM ${table} WHERE id IN ($1, $2) ORDER BY id`,
       [base, base + 1],
     );
     expect(rows).toEqual([

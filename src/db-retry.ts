@@ -50,6 +50,13 @@ export interface DeadlockRetryOptions {
   random?: () => number;
 }
 
+/** Tentativas curtas para leitura pura (mesmo padrão do ranking). */
+export const READ_DEADLOCK_RETRY_OPTIONS: DeadlockRetryOptions = {
+  attempts: 5,
+  baseDelayMs: 25,
+  maxDelayMs: 500,
+};
+
 const DEFAULT_ATTEMPTS = 8;
 const DEFAULT_BASE_DELAY_MS = 50;
 const DEFAULT_MAX_DELAY_MS = 2000;

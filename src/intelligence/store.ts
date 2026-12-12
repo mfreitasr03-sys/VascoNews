@@ -7,6 +7,7 @@
 //                   limite diário configurável.
 
 import type pg from 'pg';
+import { queryWithDeadlockRetry, READ_DEADLOCK_RETRY_OPTIONS } from '../db-retry.js';
 
 export interface ScoreRow {
   article_id: string;
@@ -24,9 +25,11 @@ export async function getCached(
   kind: 'classify' | 'summarize',
   contentHash: string,
 ): Promise<{ payload: unknown; model: string; cost_usd: number } | null> {
-  const { rows } = await pool.query<{ payload: unknown; model: string; cost_usd: string }>(
+  const { rows } = await queryWithDeadlockRetry<{ payload: unknown; model: string; cost_usd: string }>(
+    pool,
     'SELECT payload, model, cost_usd FROM ai_cache WHERE kind = $1 AND content_hash = $2',
     [kind, contentHash],
+    READ_DEADLOCK_RETRY_OPTIONS,
   );
   if (!rows[0]) return null;
   return {
@@ -46,7 +49,7 @@ export async function putCached(
   tokensOutput: number,
   costUsd: number,
 ): Promise<void> {
-  await pool.query(
+  await queryWithDeadlockRetry(pool,
     `INSERT INTO ai_cache (kind, content_hash, payload, model, tokens_input, tokens_output, cost_usd)
      VALUES ($1,$2,$3::jsonb,$4,$5,$6,$7)
      ON CONFLICT (kind, content_hash) DO UPDATE SET
@@ -59,16 +62,19 @@ export async function putCached(
 
 /** Custo real de LLM gasto hoje (UTC, dia corrido) — só linhas com model != 'mock'. */
 export async function spentTodayUsd(pool: pg.Pool): Promise<number> {
-  const { rows } = await pool.query<{ total: string | null }>(
+  const { rows } = await queryWithDeadlockRetry<{ total: string | null }>(
+    pool,
     `SELECT COALESCE(SUM(cost_usd), 0) AS total FROM ai_cache
       WHERE created_at >= date_trunc('day', now())
         AND model <> 'mock' AND cost_usd > 0`,
+    [],
+    READ_DEADLOCK_RETRY_OPTIONS,
   );
   return Number(rows[0]?.total ?? 0);
 }
 
 export async function upsertScore(pool: pg.Pool, row: ScoreRow): Promise<void> {
-  await pool.query(
+  await queryWithDeadlockRetry(pool,
     `INSERT INTO article_scores
        (article_id, relevance_score, relevance_method, relevance_signals,
         primary_category, secondary_categories, summary, content_hash)
@@ -94,7 +100,7 @@ export async function upsertScore(pool: pg.Pool, row: ScoreRow): Promise<void> {
     ],
   );
   // Espelho em articles.relevance_score (0-1, coluna da Etapa 1).
-  await pool.query('UPDATE articles SET relevance_score = $2 WHERE id = $1', [
+  await queryWithDeadlockRetry(pool, 'UPDATE articles SET relevance_score = $2 WHERE id = $1', [
     row.article_id,
     row.relevance_score / 100,
   ]);
@@ -108,15 +114,17 @@ export async function replaceArticleCategories(
   secondarySlugs: string[],
 ): Promise<void> {
   const slugs = [primarySlug, ...secondarySlugs];
-  const { rows } = await pool.query<{ id: string; slug: string }>(
+  const { rows } = await queryWithDeadlockRetry<{ id: string; slug: string }>(
+    pool,
     'SELECT id, slug FROM categories WHERE slug = ANY($1)',
     [slugs],
+    READ_DEADLOCK_RETRY_OPTIONS,
   );
   const bySlug = new Map(rows.map((r) => [r.slug, r.id]));
   const ids = slugs.map((s) => bySlug.get(s)).filter((id): id is string => Boolean(id));
-  await pool.query('DELETE FROM article_categories WHERE article_id = $1', [articleId]);
+  await queryWithDeadlockRetry(pool, 'DELETE FROM article_categories WHERE article_id = $1', [articleId]);
   for (const id of ids) {
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       'INSERT INTO article_categories (article_id, category_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
       [articleId, id],
     );
@@ -127,9 +135,11 @@ export async function getExistingScore(
   pool: pg.Pool,
   articleId: string,
 ): Promise<{ content_hash: string } | null> {
-  const { rows } = await pool.query<{ content_hash: string }>(
+  const { rows } = await queryWithDeadlockRetry<{ content_hash: string }>(
+    pool,
     'SELECT content_hash FROM article_scores WHERE article_id = $1',
     [articleId],
+    READ_DEADLOCK_RETRY_OPTIONS,
   );
   return rows[0] ?? null;
 }
@@ -151,9 +161,11 @@ export async function getExistingScores(
   articleIds: string[],
 ): Promise<Map<string, string>> {
   if (articleIds.length === 0) return new Map();
-  const { rows } = await pool.query<{ article_id: string; content_hash: string }>(
+  const { rows } = await queryWithDeadlockRetry<{ article_id: string; content_hash: string }>(
+    pool,
     'SELECT article_id, content_hash FROM article_scores WHERE article_id = ANY($1)',
     [articleIds],
+    READ_DEADLOCK_RETRY_OPTIONS,
   );
   return new Map(rows.map((r) => [r.article_id, r.content_hash]));
 }
@@ -165,14 +177,16 @@ export async function getCachedMany(
   contentHashes: string[],
 ): Promise<Map<string, { payload: unknown; model: string; cost_usd: number }>> {
   if (contentHashes.length === 0) return new Map();
-  const { rows } = await pool.query<{
+  const { rows } = await queryWithDeadlockRetry<{
     content_hash: string;
     payload: unknown;
     model: string;
     cost_usd: string;
   }>(
+    pool,
     'SELECT content_hash, payload, model, cost_usd FROM ai_cache WHERE kind = $1 AND content_hash = ANY($2)',
     [kind, contentHashes],
+    READ_DEADLOCK_RETRY_OPTIONS,
   );
   return new Map(
     rows.map((r) => [
@@ -211,7 +225,7 @@ function scoreInsertValues(rows: ScoreRow[]): { placeholders: string; params: un
 export async function upsertScores(pool: pg.Pool, rows: ScoreRow[]): Promise<void> {
   if (rows.length === 0) return;
   const { placeholders, params } = scoreInsertValues(rows);
-  await pool.query(
+  await queryWithDeadlockRetry(pool,
     `INSERT INTO article_scores
        (article_id, relevance_score, relevance_method, relevance_signals,
         primary_category, secondary_categories, summary, content_hash)
@@ -238,7 +252,7 @@ export async function upsertScores(pool: pg.Pool, rows: ScoreRow[]): Promise<voi
       return `($${i * 2 + 1}::uuid,$${i * 2 + 2}::numeric)`;
     })
     .join(',');
-  await pool.query(
+  await queryWithDeadlockRetry(pool,
     `UPDATE articles a SET relevance_score = v.score
        FROM (VALUES ${mirrorValues}) AS v(id, score)
       WHERE a.id = v.id`,
@@ -258,9 +272,11 @@ export async function replaceArticleCategoriesBatch(
 ): Promise<void> {
   if (entries.length === 0) return;
   const allSlugs = [...new Set(entries.flatMap((e) => [e.primary, ...e.secondary]))];
-  const { rows } = await pool.query<{ id: string; slug: string }>(
+  const { rows } = await queryWithDeadlockRetry<{ id: string; slug: string }>(
+    pool,
     'SELECT id, slug FROM categories WHERE slug = ANY($1)',
     [allSlugs],
+    READ_DEADLOCK_RETRY_OPTIONS,
   );
   const bySlug = new Map(rows.map((r) => [r.slug, r.id]));
   const pairs: Array<[string, string]> = [];
@@ -270,7 +286,7 @@ export async function replaceArticleCategoriesBatch(
       .filter((id): id is string => Boolean(id));
     for (const id of ids) pairs.push([e.articleId, id]);
   }
-  await pool.query('DELETE FROM article_categories WHERE article_id = ANY($1)', [
+  await queryWithDeadlockRetry(pool, 'DELETE FROM article_categories WHERE article_id = ANY($1)', [
     entries.map((e) => e.articleId),
   ]);
   if (pairs.length === 0) return;
@@ -281,7 +297,7 @@ export async function replaceArticleCategoriesBatch(
       return `($${i * 2 + 1},$${i * 2 + 2})`;
     })
     .join(',');
-  await pool.query(
+  await queryWithDeadlockRetry(pool,
     `INSERT INTO article_categories (article_id, category_id) VALUES ${values} ON CONFLICT DO NOTHING`,
     params,
   );

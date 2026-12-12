@@ -13,6 +13,8 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
+import { queryWithDeadlockRetry } from '../src/db-retry.js';
+import { safeConnectionErrorDetail } from './global-setup.js';
 
 const DATABASE_URL =
   process.env.DATABASE_URL ?? 'postgres://vasco:CHANGE_ME@localhost:5432/vasco_news';
@@ -20,10 +22,10 @@ const DATABASE_URL =
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`ingest-lock.test: Postgres indisponivel (${String(err)}); testes pulados`);
+    console.warn(`ingest-lock.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes pulados`);
     return false;
   } finally {
     await pool.end();
@@ -50,19 +52,19 @@ describe.skipIf(!dbAvailable)('ingest_lock — lease (Postgres real)', () => {
   let pool: pg.Pool;
 
   async function holder(): Promise<{ run_id: string | null; locked_until: Date | null }> {
-    const { rows } = await pool.query<{ run_id: string | null; locked_until: Date | null }>(
+    const { rows } = await queryWithDeadlockRetry<{ run_id: string | null; locked_until: Date | null }>(pool,
       'SELECT run_id, locked_until FROM ingest_lock WHERE id = 1',
     );
     return rows[0];
   }
 
   async function acquire(runId: string): Promise<number> {
-    const res = await pool.query(ACQUIRE_SQL, [runId, '600']);
+    const res = await queryWithDeadlockRetry(pool, ACQUIRE_SQL, [runId, '600']);
     return res.rowCount ?? 0;
   }
 
   async function release(runId: string): Promise<number> {
-    const res = await pool.query(RELEASE_SQL, [runId]);
+    const res = await queryWithDeadlockRetry(pool, RELEASE_SQL, [runId]);
     return res.rowCount ?? 0;
   }
 
@@ -72,10 +74,10 @@ describe.skipIf(!dbAvailable)('ingest_lock — lease (Postgres real)', () => {
       path.resolve(process.cwd(), 'db', 'migrations', '004_ingest_lock.sql'),
       'utf8',
     );
-    await pool.query(migration);
+    await queryWithDeadlockRetry(pool, migration);
     // Garante a trava livre antes dos testes — SÓ se o lease já expirou.
     // Nunca rouba o lease de uma rodada real em curso (validade futura).
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       'UPDATE ingest_lock SET run_id = NULL, locked_until = NULL WHERE id = 1 AND locked_until < now()',
     );
   });
@@ -83,7 +85,7 @@ describe.skipIf(!dbAvailable)('ingest_lock — lease (Postgres real)', () => {
   afterAll(async () => {
     // Limpeza best-effort, só de lease expirado (os testes liberam o
     // próprio lease em finally; nunca roubar o de uma rodada real).
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       'UPDATE ingest_lock SET run_id = NULL, started_at = NULL, locked_until = NULL WHERE id = 1 AND locked_until < now()',
     );
     await pool.end();
@@ -94,9 +96,9 @@ describe.skipIf(!dbAvailable)('ingest_lock — lease (Postgres real)', () => {
       path.resolve(process.cwd(), 'db', 'migrations', '004_ingest_lock.sql'),
       'utf8',
     );
-    await pool.query(migration);
-    await pool.query(migration);
-    const { rows } = await pool.query<{ n: string }>(
+    await queryWithDeadlockRetry(pool, migration);
+    await queryWithDeadlockRetry(pool, migration);
+    const { rows } = await queryWithDeadlockRetry<{ n: string }>(pool,
       'SELECT COUNT(*) AS n FROM ingest_lock',
     );
     expect(Number(rows[0].n)).toBe(1);
@@ -136,7 +138,7 @@ describe.skipIf(!dbAvailable)('ingest_lock — lease (Postgres real)', () => {
     try {
       expect(await acquire(runA)).toBe(1);
       // Simula o processo morto: o lease expirou (validade no passado).
-      await pool.query("UPDATE ingest_lock SET locked_until = now() - interval '1 second' WHERE id = 1");
+      await queryWithDeadlockRetry(pool, "UPDATE ingest_lock SET locked_until = now() - interval '1 second' WHERE id = 1");
       expect(await acquire(runB)).toBe(1);
       expect((await holder()).run_id).toBe(runB);
     } finally {

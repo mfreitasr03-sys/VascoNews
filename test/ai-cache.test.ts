@@ -16,6 +16,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
+import { queryWithDeadlockRetry } from '../src/db-retry.js';
+import { safeConnectionErrorDetail } from './global-setup.js';
 import {
   getCached,
   putCached,
@@ -31,10 +33,10 @@ const DATABASE_URL =
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`ai-cache.test: Postgres indisponivel (${String(err)}); testes pulados`);
+    console.warn(`ai-cache.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes pulados`);
     return false;
   } finally {
     await pool.end();
@@ -60,15 +62,15 @@ describe.skipIf(!dbAvailable)('ai_cache + article_scores (Postgres real)', () =>
       path.resolve(process.cwd(), 'db', 'migrations', '002_intelligence.sql'),
       'utf8',
     );
-    await pool.query(migration);
+    await queryWithDeadlockRetry(pool, migration);
     // Categorias usadas pelo teste: garantidas aqui para o banco
     // virgem (migrate sem seed já as cria via 001/002; o INSERT é
     // no-op nesse caso e cobre um banco só com a 002 aplicada).
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       `INSERT INTO categories (slug, name) VALUES ('jogo', 'Jogo'), ('base', 'Base')
        ON CONFLICT (slug) DO NOTHING`,
     );
-    const src = await pool.query<{ id: string }>(
+    const src = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO sources (slug, name, type, feed_url, site_url, active)
        VALUES ($1, 'Fonte de teste (ai-cache)', 'rss',
                'https://exemplo-teste.invalid/feed/', 'https://exemplo-teste.invalid/', false)
@@ -76,7 +78,7 @@ describe.skipIf(!dbAvailable)('ai_cache + article_scores (Postgres real)', () =>
       [testSourceSlug],
     );
     sourceId = src.rows[0].id;
-    const art = await pool.query<{ id: string }>(
+    const art = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO articles (source_id, url, url_hash, title, excerpt, title_norm, published_at)
        VALUES ($1, $2, $3, 'Artigo de teste ai-cache', 'Trecho de teste.',
                'artigo de teste ai-cache', now())
@@ -87,10 +89,10 @@ describe.skipIf(!dbAvailable)('ai_cache + article_scores (Postgres real)', () =>
   });
 
   afterAll(async () => {
-    await pool.query('DELETE FROM ai_cache WHERE content_hash = $1', [testHash]);
+    await queryWithDeadlockRetry(pool, 'DELETE FROM ai_cache WHERE content_hash = $1', [testHash]);
     // A cascata apaga article_scores e article_categories do artigo.
-    if (articleId) await pool.query('DELETE FROM articles WHERE id = $1', [articleId]);
-    if (sourceId) await pool.query('DELETE FROM sources WHERE id = $1', [sourceId]);
+    if (articleId) await queryWithDeadlockRetry(pool, 'DELETE FROM articles WHERE id = $1', [articleId]);
+    if (sourceId) await queryWithDeadlockRetry(pool, 'DELETE FROM sources WHERE id = $1', [sourceId]);
     await pool.end();
   });
 
@@ -115,7 +117,7 @@ describe.skipIf(!dbAvailable)('ai_cache + article_scores (Postgres real)', () =>
 
   it('segundo put com mesmo hash sobrescreve (ON CONFLICT), sem duplicar', async () => {
     await putCached(pool, 'classify', testHash, { relevance: 10 }, 'mock', 0, 0, 0);
-    const { rows } = await pool.query(
+    const { rows } = await queryWithDeadlockRetry(pool,
       'SELECT COUNT(*) AS n FROM ai_cache WHERE kind = $1 AND content_hash = $2',
       ['classify', testHash],
     );
@@ -141,7 +143,7 @@ describe.skipIf(!dbAvailable)('ai_cache + article_scores (Postgres real)', () =>
     });
     const existing = await getExistingScore(pool, articleId);
     expect(existing?.content_hash).toBe(testHash);
-    const { rows } = await pool.query<{ relevance_score: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ relevance_score: string }>(pool,
       'SELECT relevance_score FROM articles WHERE id = $1',
       [articleId],
     );
@@ -150,7 +152,7 @@ describe.skipIf(!dbAvailable)('ai_cache + article_scores (Postgres real)', () =>
 
   it('replaceArticleCategories substitui pelas classificadas', async () => {
     await replaceArticleCategories(pool, articleId, 'jogo', ['base']);
-    const { rows } = await pool.query<{ slug: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ slug: string }>(pool,
       `SELECT c.slug FROM article_categories ac
          JOIN categories c ON c.id = ac.category_id
         WHERE ac.article_id = $1 ORDER BY c.slug`,

@@ -13,6 +13,7 @@
 // e resolve para o ref, para o operador não precisar calcular hash.
 
 import type pg from 'pg';
+import { queryWithDeadlockRetry, READ_DEADLOCK_RETRY_OPTIONS } from '../db-retry.js';
 import { urlHash } from './dedup.js';
 
 export type TakedownKind = 'article' | 'video';
@@ -56,13 +57,17 @@ export const VIDEO_NOT_TAKEN_DOWN_SQL = `NOT EXISTS (SELECT 1 FROM content_taked
 /** True quando há retirada ativa para o artigo (por url_hash). */
 export async function isArticleTakenDown(pool: pg.Pool, urlHashValue: string): Promise<boolean> {
   try {
-    const { rows } = await pool.query<{ n: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ n: string }>(
+      pool,
       `SELECT COUNT(*) AS n FROM content_takedowns
         WHERE content_kind = 'article' AND content_ref = $1 AND status = 'active'`,
       [urlHashValue],
+      READ_DEADLOCK_RETRY_OPTIONS,
     );
     return Number(rows[0]?.n ?? 0) > 0;
   } catch {
+    // Deadlock transitório já repetiu dentro do helper (tentativas
+    // curtas de leitura) antes de cair aqui.
     // Fail-open documentado: sem a tabela (migration 007 ainda não
     // aplicada — ex.: banco antigo antes do migrate do deploy) NÃO
     // pode existir retirada nenhuma, então "não retirado" é a
@@ -76,10 +81,12 @@ export async function isArticleTakenDown(pool: pg.Pool, urlHashValue: string): P
 /** True quando há retirada ativa para o vídeo (por video_id). */
 export async function isVideoTakenDown(pool: pg.Pool, videoId: string): Promise<boolean> {
   try {
-    const { rows } = await pool.query<{ n: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ n: string }>(
+      pool,
       `SELECT COUNT(*) AS n FROM content_takedowns
         WHERE content_kind = 'video' AND content_ref = $1 AND status = 'active'`,
       [videoId],
+      READ_DEADLOCK_RETRY_OPTIONS,
     );
     return Number(rows[0]?.n ?? 0) > 0;
   } catch {
@@ -90,8 +97,11 @@ export async function isVideoTakenDown(pool: pg.Pool, videoId: string): Promise<
 
 /** Quantas retiradas ativas existem (best-effort em /ingestion/status). */
 export async function countActiveTakedowns(pool: pg.Pool): Promise<number> {
-  const { rows } = await pool.query<{ n: string }>(
+  const { rows } = await queryWithDeadlockRetry<{ n: string }>(
+    pool,
     `SELECT COUNT(*) AS n FROM content_takedowns WHERE status = 'active'`,
+    [],
+    READ_DEADLOCK_RETRY_OPTIONS,
   );
   return Number(rows[0]?.n ?? 0);
 }
@@ -117,7 +127,7 @@ export async function registerTakedown(
   const ref = input.content_ref.trim();
   if (!ref) throw new Error('content_ref vazio');
   if (!input.requested_by.trim()) throw new Error('requested_by vazio');
-  const inserted = await pool.query<TakedownRecord>(
+  const inserted = await queryWithDeadlockRetry<TakedownRecord>(pool,
     `INSERT INTO content_takedowns
        (content_kind, content_ref, source_slug, requested_by, reason, notes)
      VALUES ($1,$2,$3,$4,$5,$6)
@@ -134,7 +144,7 @@ export async function registerTakedown(
     ],
   );
   if (inserted.rows[0]) return { record: inserted.rows[0], created: true };
-  const { rows } = await pool.query<TakedownRecord>(
+  const { rows } = await queryWithDeadlockRetry<TakedownRecord>(pool,
     `SELECT id, content_kind, content_ref, source_slug, requested_by,
             requested_at, reason, status, resolved_at, notes
        FROM content_takedowns
@@ -156,7 +166,7 @@ export async function revokeTakedown(
   pool: pg.Pool,
   id: string,
 ): Promise<TakedownRecord | null> {
-  const { rows } = await pool.query<TakedownRecord>(
+  const { rows } = await queryWithDeadlockRetry<TakedownRecord>(pool,
     `UPDATE content_takedowns
         SET status = 'revoked', resolved_at = COALESCE(resolved_at, now())
       WHERE id = $1
@@ -172,13 +182,14 @@ export async function listTakedowns(
   pool: pg.Pool,
   limit = 100,
 ): Promise<TakedownRecord[]> {
-  const { rows } = await pool.query<TakedownRecord>(
+  const { rows } = await queryWithDeadlockRetry<TakedownRecord>(pool,
     `SELECT id, content_kind, content_ref, source_slug, requested_by,
             requested_at, reason, status, resolved_at, notes
        FROM content_takedowns
       ORDER BY requested_at DESC, id DESC
       LIMIT $1`,
     [Math.min(Math.max(limit, 1), 500)],
+    READ_DEADLOCK_RETRY_OPTIONS,
   );
   return rows;
 }

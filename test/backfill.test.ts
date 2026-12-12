@@ -15,6 +15,8 @@ import { randomUUID, createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
+import { queryWithDeadlockRetry } from '../src/db-retry.js';
+import { safeConnectionErrorDetail } from './global-setup.js';
 import { runBackfills, type BackfillStatus } from '../src/backfill.js';
 
 const DATABASE_URL =
@@ -23,10 +25,10 @@ const DATABASE_URL =
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`backfill.test: Postgres indisponivel (${String(err)}); testes pulados`);
+    console.warn(`backfill.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes pulados`);
     return false;
   } finally {
     await pool.end();
@@ -70,7 +72,7 @@ describe.skipIf(!dbAvailable)('backfill pós-listen em lote (Postgres real)', ()
   ];
 
   async function countScores(ids: string[]): Promise<number> {
-    const { rows } = await pool.query<{ n: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ n: string }>(pool,
       'SELECT COUNT(*) AS n FROM article_scores WHERE article_id = ANY($1)',
       [ids],
     );
@@ -78,7 +80,7 @@ describe.skipIf(!dbAvailable)('backfill pós-listen em lote (Postgres real)', ()
   }
 
   async function countClusters(ids: string[]): Promise<number> {
-    const { rows } = await pool.query<{ n: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ n: string }>(pool,
       'SELECT COUNT(*) AS n FROM article_clusters WHERE article_id = ANY($1)',
       [ids],
     );
@@ -86,7 +88,7 @@ describe.skipIf(!dbAvailable)('backfill pós-listen em lote (Postgres real)', ()
   }
 
   async function holderRunId(): Promise<string | null> {
-    const { rows } = await pool.query<{ run_id: string | null }>(
+    const { rows } = await queryWithDeadlockRetry<{ run_id: string | null }>(pool,
       'SELECT run_id FROM ingest_lock WHERE id = 1',
     );
     return rows[0]?.run_id ?? null;
@@ -98,7 +100,7 @@ describe.skipIf(!dbAvailable)('backfill pós-listen em lote (Postgres real)', ()
     const wrapped = {
       query: (async (sql: string, params?: unknown[]) => {
         queries.push(typeof sql === 'string' ? sql : String(sql));
-        return pool.query(sql as never, params as never);
+        return queryWithDeadlockRetry(pool, sql as never, params as never);
       }) as pg.Pool['query'],
       on: () => undefined,
     } as unknown as pg.Pool;
@@ -111,9 +113,9 @@ describe.skipIf(!dbAvailable)('backfill pós-listen em lote (Postgres real)', ()
     // articles, article_scores, ingest_lock e categories.
     const dir = path.resolve(process.cwd(), 'db', 'migrations');
     for (const file of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) {
-      await pool.query(readFileSync(path.join(dir, file), 'utf8'));
+      await queryWithDeadlockRetry(pool, readFileSync(path.join(dir, file), 'utf8'));
     }
-    const src = await pool.query<{ id: string }>(
+    const src = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO sources (slug, name, type, feed_url, site_url, active)
        VALUES ('backfill-test', 'Backfill Test', 'rss', 'https://exemplo.com/feed', 'https://exemplo.com', false)
        ON CONFLICT (slug) DO UPDATE SET slug = EXCLUDED.slug RETURNING id`,
@@ -122,7 +124,7 @@ describe.skipIf(!dbAvailable)('backfill pós-listen em lote (Postgres real)', ()
     for (let i = 0; i < TITLES.length; i++) {
       const url = `https://exemplo.com/backfill-e-teste/${i}-${Date.now()}`;
       const urlHash = createHash('sha256').update(url).digest('hex');
-      const { rows } = await pool.query<{ id: string }>(
+      const { rows } = await queryWithDeadlockRetry<{ id: string }>(pool,
         `INSERT INTO articles (source_id, external_id, url, url_hash, title, excerpt, published_at, title_norm)
          VALUES ($1, $2, $3, $4, $5, $6, now(), $7) RETURNING id`,
         [
@@ -143,16 +145,16 @@ describe.skipIf(!dbAvailable)('backfill pós-listen em lote (Postgres real)', ()
 
   afterAll(async () => {
     if (articleIds.length > 0) {
-      await pool.query('DELETE FROM article_clusters WHERE article_id = ANY($1)', [articleIds]);
-      await pool.query('DELETE FROM article_scores WHERE article_id = ANY($1)', [articleIds]);
-      await pool.query('DELETE FROM article_categories WHERE article_id = ANY($1)', [articleIds]);
-      await pool.query('DELETE FROM clusters WHERE representative_article_id = ANY($1)', [articleIds]);
-      await pool.query('DELETE FROM articles WHERE id = ANY($1)', [articleIds]);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM article_clusters WHERE article_id = ANY($1)', [articleIds]);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM article_scores WHERE article_id = ANY($1)', [articleIds]);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM article_categories WHERE article_id = ANY($1)', [articleIds]);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM clusters WHERE representative_article_id = ANY($1)', [articleIds]);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM articles WHERE id = ANY($1)', [articleIds]);
     }
-    await pool.query("DELETE FROM sources WHERE slug = 'backfill-test'");
+    await queryWithDeadlockRetry(pool, "DELETE FROM sources WHERE slug = 'backfill-test'");
     // Limpeza best-effort, só de lease expirado (os testes liberam o
     // próprio lease em finally; nunca roubar o de uma rodada real).
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       'UPDATE ingest_lock SET run_id = NULL, started_at = NULL, locked_until = NULL WHERE id = 1 AND locked_until < now()',
     );
     await pool.end();
@@ -162,7 +164,7 @@ describe.skipIf(!dbAvailable)('backfill pós-listen em lote (Postgres real)', ()
     // UUID puro: a coluna ingest_lock.run_id é UUID (prefixo quebraria
     // o UPDATE com "invalid input syntax for type uuid").
     const otherOwner = randomUUID();
-    const acquired = await pool.query(ACQUIRE_SQL, [otherOwner, '600']);
+    const acquired = await queryWithDeadlockRetry(pool, ACQUIRE_SQL, [otherOwner, '600']);
     expect(acquired.rowCount).toBe(1);
     try {
       const status = await runBackfills(pool);
@@ -175,7 +177,7 @@ describe.skipIf(!dbAvailable)('backfill pós-listen em lote (Postgres real)', ()
       // Não roubou o lease do dono.
       expect(await holderRunId()).toBe(otherOwner);
     } finally {
-      await pool.query(RELEASE_SQL, [otherOwner]);
+      await queryWithDeadlockRetry(pool, RELEASE_SQL, [otherOwner]);
     }
     expect(await holderRunId()).toBeNull();
   });

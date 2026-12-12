@@ -20,7 +20,11 @@ import 'dotenv/config';
 import { createHash } from 'node:crypto';
 import { loadConfig } from '../config.js';
 import { getPool, closePool } from '../db.js';
-import { withDeadlockRetry } from '../db-retry.js';
+import {
+  queryWithDeadlockRetry,
+  READ_DEADLOCK_RETRY_OPTIONS,
+  withDeadlockRetry,
+} from '../db-retry.js';
 import { loadIntelligenceConfig } from './config.js';
 import { scoreRelevance, contentHash, isFeedVisible } from './relevance.js';
 import { classifyCategories } from './categories.js';
@@ -125,10 +129,17 @@ async function classifyAll(
   force: boolean,
   opts?: { onProgress?: (progress: ClassifyProgress) => void },
 ): Promise<{ total: number; classified: number; ambiguous: number; llmCalls: number; llmFallbacks: number; skipped: number; spentUsd: number; needsReview: number }> {
-  const { rows } = await pool.query<ArticleRow>(
+  // Leitura pura: deadlock transitório repete a consulta (tentativas
+  // curtas). A rodada de classificação NÃO repete inteira — chamaria
+  // o LLM de novo (custo); cada statement abaixo repete sozinho
+  // (autocommit, upserts idempotentes — ver store.ts).
+  const { rows } = await queryWithDeadlockRetry<ArticleRow>(
+    pool,
     `SELECT a.id, a.title, a.excerpt, s.slug AS source_slug, a.published_at
        FROM articles a JOIN sources s ON s.id = a.source_id
       ORDER BY a.published_at DESC NULLS LAST`,
+    [],
+    READ_DEADLOCK_RETRY_OPTIONS,
   );
   // PR E: UMA consulta para todos os scores existentes — nada de um
   // getExistingScore por artigo (eram 284 round-trips só nesta fase).
@@ -328,6 +339,8 @@ async function runClustering(
   cfg: ReturnType<typeof loadIntelligenceConfig>,
   llm: LlmClient | null,
 ): Promise<{ clusters: number; articles: number; multi: number }> {
+  // As leituras iniciais da rodada ficam sem retry próprio de
+  // propósito: estão dentro desta repetição da rodada inteira.
   // A transação que apaga e reinsere article_clusters pode fechar
   // ciclo de locks com a ingestão inserindo vínculos em paralelo
   // (mesma família do deadlock do fulltext, auditoria da PR #60).

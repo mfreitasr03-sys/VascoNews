@@ -21,6 +21,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
+import { queryWithDeadlockRetry } from '../src/db-retry.js';
+import { safeConnectionErrorDetail } from './global-setup.js';
 import { upsertScore } from '../src/intelligence/store.js';
 import { contentHash } from '../src/intelligence/relevance.js';
 import { loadIntelligenceConfig } from '../src/intelligence/config.js';
@@ -39,10 +41,10 @@ process.env.INGEST_TOKEN = TEST_ADMIN_TOKEN;
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`takedowns.test: Postgres indisponivel (${String(err)}); testes pulados`);
+    console.warn(`takedowns.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes pulados`);
     return false;
   } finally {
     await pool.end();
@@ -84,7 +86,7 @@ describe.skipIf(!dbAvailable)('retirada imediata (Postgres real + HTTP)', () => 
     title: string,
     publishedAt: Date,
   ): Promise<string> {
-    const { rows } = await pool.query<{ id: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO articles
          (source_id, url, url_hash, title, excerpt, title_norm, published_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
@@ -151,8 +153,8 @@ describe.skipIf(!dbAvailable)('retirada imediata (Postgres real + HTTP)', () => 
     pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
     // Migration 007 aplicada 2×: a 2ª é no-op (idempotência).
     const sql007 = readMigration('007_politica_editorial.sql');
-    await pool.query(sql007);
-    await pool.query(sql007);
+    await queryWithDeadlockRetry(pool, sql007);
+    await queryWithDeadlockRetry(pool, sql007);
 
     const { default: serverApp } = await import('../src/server.js');
     app = serverApp;
@@ -164,7 +166,7 @@ describe.skipIf(!dbAvailable)('retirada imediata (Postgres real + HTTP)', () => 
     // banco recém-migrado).
     const mkSource = async (n: number) => {
       const slug = `teste-takedown-${n}-${stamp}`;
-      const { rows } = await pool.query<{ id: string; slug: string }>(
+      const { rows } = await queryWithDeadlockRetry<{ id: string; slug: string }>(pool,
         `INSERT INTO sources (slug, name, type, feed_url, site_url, active)
          VALUES ($1, $2, 'rss', 'https://exemplo-teste.invalid/feed/',
                  'https://exemplo-teste.invalid/', false)
@@ -184,18 +186,18 @@ describe.skipIf(!dbAvailable)('retirada imediata (Postgres real + HTTP)', () => 
     await score(articleA1, 'Vasco vence o clássico e assume a liderança', 80);
     await score(articleA2, 'Breno Sales recebe nova proposta do Arsenal', 85);
     await score(articleB1, 'Kaio César é alvo do Vasco para 2027', 90);
-    const { rows: cA } = await pool.query<{ id: string }>(
+    const { rows: cA } = await queryWithDeadlockRetry<{ id: string }>(pool,
       "INSERT INTO clusters (title) VALUES ('cluster de teste takedown A') RETURNING id",
     );
-    const { rows: cB } = await pool.query<{ id: string }>(
+    const { rows: cB } = await queryWithDeadlockRetry<{ id: string }>(pool,
       "INSERT INTO clusters (title) VALUES ('cluster de teste takedown B') RETURNING id",
     );
     clusterA = cA[0].id;
     clusterB = cB[0].id;
-    await pool.query('INSERT INTO article_clusters (article_id, cluster_id) VALUES ($1, $2), ($3, $2)', [
+    await queryWithDeadlockRetry(pool, 'INSERT INTO article_clusters (article_id, cluster_id) VALUES ($1, $2), ($3, $2)', [
       articleA1, clusterA, articleA2,
     ]);
-    await pool.query('INSERT INTO article_clusters (article_id, cluster_id) VALUES ($1, $2)', [
+    await queryWithDeadlockRetry(pool, 'INSERT INTO article_clusters (article_id, cluster_id) VALUES ($1, $2)', [
       articleB1, clusterB,
     ]);
     // Vídeo de teste (canal isolado 'test-canal-takedown').
@@ -215,7 +217,7 @@ describe.skipIf(!dbAvailable)('retirada imediata (Postgres real + HTTP)', () => 
       throw new Error(`video de teste nao inserido: ${stored.status}`);
     }
     videoV1 = stored.id;
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       `INSERT INTO video_scores
          (video_id, relevance_score, relevance_method, relevance_signals,
           primary_category, secondary_categories, summary, content_hash)
@@ -225,24 +227,24 @@ describe.skipIf(!dbAvailable)('retirada imediata (Postgres real + HTTP)', () => 
   });
 
   afterAll(async () => {
-    await pool.query('DELETE FROM articles WHERE id = ANY($1::uuid[])', [
+    await queryWithDeadlockRetry(pool, 'DELETE FROM articles WHERE id = ANY($1::uuid[])', [
       [articleA1, articleA2, articleB1],
     ]);
-    await pool.query('DELETE FROM videos WHERE id = $1', [videoV1]);
-    await pool.query('DELETE FROM clusters WHERE id = ANY($1::uuid[])', [[clusterA, clusterB]]);
-    await pool.query("DELETE FROM content_takedowns WHERE requested_by LIKE 'teste-takedowns%'");
+    await queryWithDeadlockRetry(pool, 'DELETE FROM videos WHERE id = $1', [videoV1]);
+    await queryWithDeadlockRetry(pool, 'DELETE FROM clusters WHERE id = ANY($1::uuid[])', [[clusterA, clusterB]]);
+    await queryWithDeadlockRetry(pool, "DELETE FROM content_takedowns WHERE requested_by LIKE 'teste-takedowns%'");
     if (sourceIds.length > 0) {
-      await pool.query('DELETE FROM sources WHERE id = ANY($1::uuid[])', [sourceIds]);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM sources WHERE id = ANY($1::uuid[])', [sourceIds]);
     }
     await pool.end();
   });
 
   it('migration 007 criou a tabela e as colunas de republicação', async () => {
-    const tables = await pool.query<{ n: string }>(
+    const tables = await queryWithDeadlockRetry<{ n: string }>(pool,
       "SELECT COUNT(*) AS n FROM information_schema.tables WHERE table_name = 'content_takedowns'",
     );
     expect(Number(tables.rows[0].n)).toBe(1);
-    const cols = await pool.query<{ column_name: string }>(
+    const cols = await queryWithDeadlockRetry<{ column_name: string }>(pool,
       `SELECT column_name FROM information_schema.columns
         WHERE table_name = 'articles'
           AND column_name IN ('full_text', 'original_author', 'republication_basis', 'republicado_integral')`,
@@ -255,10 +257,10 @@ describe.skipIf(!dbAvailable)('retirada imediata (Postgres real + HTTP)', () => 
   it('full_text só é servido quando republicado_integral=true com base; CHECK exige a base', async () => {
     // Marcação sem base é rejeitada pelo CHECK do banco.
     await expect(
-      pool.query('UPDATE articles SET republicado_integral = true WHERE id = $1', [articleA1]),
+      queryWithDeadlockRetry(pool, 'UPDATE articles SET republicado_integral = true WHERE id = $1', [articleA1]),
     ).rejects.toThrow(/articles_republicado_basis_chk/);
     // Texto completo guardado SEM a marcação: não aparece na resposta.
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       "UPDATE articles SET full_text = 'TEXTO COMPLETO NAO MARCADO', original_author = 'Autor Oculto' WHERE id = $1",
       [articleA1],
     );
@@ -266,7 +268,7 @@ describe.skipIf(!dbAvailable)('retirada imediata (Postgres real + HTTP)', () => 
     expect(hidden).not.toHaveProperty('full_text');
     expect(hidden).not.toHaveProperty('original_author');
     // Marcado com base: aparece, com autor e base.
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       `UPDATE articles SET full_text = 'Texto completo de teste, republicado com licenca.',
         original_author = 'Autora de Teste', republication_basis = 'licenca',
         republicado_integral = true WHERE id = $1`,
@@ -338,7 +340,7 @@ describe.skipIf(!dbAvailable)('retirada imediata (Postgres real + HTTP)', () => 
     // Auditoria: o registro existe e o artigo continua no banco (só oculto).
     const status = await getJson('/ingestion/status');
     expect(status.takedowns.active).toBeGreaterThanOrEqual(1);
-    const kept = await pool.query<{ n: string }>('SELECT COUNT(*) AS n FROM articles WHERE id = $1', [articleA2]);
+    const kept = await queryWithDeadlockRetry<{ n: string }>(pool, 'SELECT COUNT(*) AS n FROM articles WHERE id = $1', [articleA2]);
     expect(Number(kept.rows[0].n)).toBe(1);
   });
 
@@ -381,7 +383,7 @@ describe.skipIf(!dbAvailable)('retirada imediata (Postgres real + HTTP)', () => 
     const detailUuid = await app.inject({ method: 'GET', url: `/videos/${videoV1}` });
     expect(detailUuid.statusCode).toBe(404);
     // O vídeo continua no banco (só oculto) e o registro existe.
-    const kept = await pool.query<{ n: string }>('SELECT COUNT(*) AS n FROM videos WHERE id = $1', [videoV1]);
+    const kept = await queryWithDeadlockRetry<{ n: string }>(pool, 'SELECT COUNT(*) AS n FROM videos WHERE id = $1', [videoV1]);
     expect(Number(kept.rows[0].n)).toBe(1);
     const audit = await getJson('/admin/takedowns?limit=100', authHeaders());
     expect((audit.takedowns as Array<Record<string, any>>).map((t) => t.id)).toContain(takedownV1Id);
@@ -389,8 +391,8 @@ describe.skipIf(!dbAvailable)('retirada imediata (Postgres real + HTTP)', () => 
 
   it('ingestão não reimporta conteúdo com retirada ativa', async () => {
     const intel = loadIntelligenceConfig();
-    const { rows: cats } = await pool.query<{ id: string; slug: string }>('SELECT id, slug FROM categories');
-    const { rows: srcs } = await pool.query<{ id: string; slug: string }>('SELECT id, slug FROM sources');
+    const { rows: cats } = await queryWithDeadlockRetry<{ id: string; slug: string }>(pool, 'SELECT id, slug FROM categories');
+    const { rows: srcs } = await queryWithDeadlockRetry<{ id: string; slug: string }>(pool, 'SELECT id, slug FROM sources');
     const ctx = {
       pool,
       categoryIds: new Map(cats.map((r) => [r.slug, r.id])),
@@ -441,8 +443,8 @@ describe.skipIf(!dbAvailable)('retirada imediata (Postgres real + HTTP)', () => 
     expect((cardA?.articles as Array<Record<string, any>>).map((a) => a.id)).toContain(articleA2);
     // Reimportação liberada: o artigo já existe, então vira dup_url (não taken_down).
     const intel = loadIntelligenceConfig();
-    const { rows: cats } = await pool.query<{ id: string; slug: string }>('SELECT id, slug FROM categories');
-    const { rows: srcs } = await pool.query<{ id: string; slug: string }>('SELECT id, slug FROM sources');
+    const { rows: cats } = await queryWithDeadlockRetry<{ id: string; slug: string }>(pool, 'SELECT id, slug FROM categories');
+    const { rows: srcs } = await queryWithDeadlockRetry<{ id: string; slug: string }>(pool, 'SELECT id, slug FROM sources');
     const ctx = {
       pool,
       categoryIds: new Map(cats.map((r) => [r.slug, r.id])),
@@ -458,7 +460,7 @@ describe.skipIf(!dbAvailable)('retirada imediata (Postgres real + HTTP)', () => 
     });
     expect(again.status).toBe('dup_url');
     // A auditoria continua: o registro revogado existe, com resolved_at.
-    const { rows } = await pool.query<{ status: string; resolved_at: string | null }>(
+    const { rows } = await queryWithDeadlockRetry<{ status: string; resolved_at: string | null }>(pool,
       'SELECT status, resolved_at FROM content_takedowns WHERE id = $1', [takedownA2Id],
     );
     expect(rows[0].status).toBe('revoked');

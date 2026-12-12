@@ -39,6 +39,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
+import { queryWithDeadlockRetry } from '../src/db-retry.js';
+import { safeConnectionErrorDetail } from './global-setup.js';
 import { randomUUID } from 'node:crypto';
 import { setAuthVerifier } from '../src/bolao/auth.js';
 
@@ -53,10 +55,10 @@ process.env.SUPABASE_ANON_KEY = 'anon-key-falsa-de-teste';
 async function probe(): Promise<boolean> {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 1 });
   try {
-    await pool.query('SELECT 1');
+    await queryWithDeadlockRetry(pool, 'SELECT 1');
     return true;
   } catch (err) {
-    console.warn(`bolao-b3.test: Postgres indisponivel (${String(err)}); testes pulados`);
+    console.warn(`bolao-b3.test: Postgres indisponivel (${safeConnectionErrorDetail(err)}); testes pulados`);
     return false;
   } finally {
     await pool.end();
@@ -78,7 +80,7 @@ async function applyMigrations(pool: pg.Pool): Promise<void> {
 async function applySqlWithRetry(pool: pg.Pool, sql: string): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      await pool.query(sql);
+      await queryWithDeadlockRetry(pool, sql);
       return;
     } catch (err) {
       const msg = String(err);
@@ -157,7 +159,7 @@ describe.skipIf(!dbAvailable)('bolão B3 — palpites (Postgres real + HTTP)', (
     extra: string = '',
     extraParams: unknown[] = [],
   ): Promise<string> {
-    const { rows } = await pool.query<{ id: string }>(
+    const { rows } = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO bolao_matches (edition_id, round, home_team, away_team, kickoff_at ${extra})
        VALUES ($1, $2, $3, $4, $5 ${extraParams.map((_, i) => `, $${6 + i}`).join('')}) RETURNING id`,
       [edition, round, homeTeam, awayTeam, kickoffAt, ...extraParams],
@@ -176,27 +178,27 @@ describe.skipIf(!dbAvailable)('bolão B3 — palpites (Postgres real + HTTP)', (
 
     // Limpeza de resto de rodada anterior interrompida (a cascata
     // apaga jogos/palpites; os usuários de teste vão à parte).
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       'DELETE FROM bolao_editions WHERE (name, season) IN (($1, $2), ($3, $2))',
       [EDITION_NAME, EDITION_SEASON, EDITION2_NAME],
     );
-    await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [
+    await queryWithDeadlockRetry(pool, 'DELETE FROM users WHERE id = ANY($1::uuid[])', [
       [USER_A, USER_B, USER_C],
     ]);
     // Resto de rodada interrompida: mesmo e-mail, outro id (randomUUID
     // novo a cada rodada) — sem isto o createProfile bate no UNIQUE
     // de users.email e responde 409.
-    await pool.query('DELETE FROM users WHERE email = ANY($1::text[])', [
+    await queryWithDeadlockRetry(pool, 'DELETE FROM users WHERE email = ANY($1::text[])', [
       ['bolao-b3-zeca@exemplo.local', 'bolao-b3-beto@exemplo.local', 'bolao-b3-rui@exemplo.local'],
     ]);
 
-    const edition = await pool.query<{ id: string }>(
+    const edition = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO bolao_editions (name, season, status)
        VALUES ($1, $2, 'draft') RETURNING id`,
       [EDITION_NAME, EDITION_SEASON],
     );
     editionId = edition.rows[0].id;
-    const edition2 = await pool.query<{ id: string }>(
+    const edition2 = await queryWithDeadlockRetry<{ id: string }>(pool,
       `INSERT INTO bolao_editions (name, season, status)
        VALUES ($1, $2, 'draft') RETURNING id`,
       [EDITION2_NAME, EDITION_SEASON],
@@ -229,12 +231,12 @@ describe.skipIf(!dbAvailable)('bolão B3 — palpites (Postgres real + HTTP)', (
 
   afterAll(async () => {
     if (editionId) {
-      await pool.query('DELETE FROM bolao_editions WHERE id = $1', [editionId]);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM bolao_editions WHERE id = $1', [editionId]);
     }
     if (edition2Id) {
-      await pool.query('DELETE FROM bolao_editions WHERE id = $1', [edition2Id]);
+      await queryWithDeadlockRetry(pool, 'DELETE FROM bolao_editions WHERE id = $1', [edition2Id]);
     }
-    await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [
+    await queryWithDeadlockRetry(pool, 'DELETE FROM users WHERE id = ANY($1::uuid[])', [
       [USER_A, USER_B, USER_C],
     ]);
     setAuthVerifier(null);
@@ -256,7 +258,7 @@ describe.skipIf(!dbAvailable)('bolão B3 — palpites (Postgres real + HTTP)', (
     expect(body.prediction.match.home_team).toBe('Vasco');
     expect(body.prediction.match.away_team).toBe('Madureira');
     expect(body.prediction.match.status).toBe('scheduled');
-    const rows = await pool.query(
+    const rows = await queryWithDeadlockRetry(pool,
       'SELECT COUNT(*) AS n FROM bolao_predictions WHERE user_id = $1 AND match_id = $2',
       [USER_A, matchIds.m1],
     );
@@ -273,7 +275,7 @@ describe.skipIf(!dbAvailable)('bolão B3 — palpites (Postgres real + HTTP)', (
     expect(body.prediction.home_score).toBe(3);
     expect(body.prediction.away_score).toBe(0);
     expect(body.prediction.id).toBeTruthy();
-    const rows = await pool.query<{ home_score: number; away_score: number }>(
+    const rows = await queryWithDeadlockRetry<{ home_score: number; away_score: number }>(pool,
       'SELECT home_score, away_score FROM bolao_predictions WHERE user_id = $1 AND match_id = $2',
       [USER_A, matchIds.m1],
     );
@@ -294,7 +296,7 @@ describe.skipIf(!dbAvailable)('bolão B3 — palpites (Postgres real + HTTP)', (
       match_id: matchIds.m8, home_score: 2, away_score: 1,
     });
     expect(first.statusCode).toBe(200);
-    await pool.query(
+    await queryWithDeadlockRetry(pool,
       "UPDATE bolao_matches SET kickoff_at = '2020-01-01T19:00:00.000Z' WHERE id = $1",
       [matchIds.m8],
     );
@@ -302,7 +304,7 @@ describe.skipIf(!dbAvailable)('bolão B3 — palpites (Postgres real + HTTP)', (
       match_id: matchIds.m8, home_score: 0, away_score: 0,
     });
     expect(update.statusCode).toBe(409);
-    const rows = await pool.query<{ home_score: number; away_score: number }>(
+    const rows = await queryWithDeadlockRetry<{ home_score: number; away_score: number }>(pool,
       'SELECT home_score, away_score FROM bolao_predictions WHERE user_id = $1 AND match_id = $2',
       [USER_A, matchIds.m8],
     );
@@ -325,7 +327,7 @@ describe.skipIf(!dbAvailable)('bolão B3 — palpites (Postgres real + HTTP)', (
     });
     expect(withResult.statusCode).toBe(409);
     // Nada foi gravado nesses jogos.
-    const rows = await pool.query(
+    const rows = await queryWithDeadlockRetry(pool,
       'SELECT COUNT(*) AS n FROM bolao_predictions WHERE user_id = $1 AND match_id = ANY($2::uuid[])',
       [USER_A, [matchIds.m4, matchIds.m5, matchIds.m7]],
     );
@@ -464,7 +466,7 @@ describe.skipIf(!dbAvailable)('bolão B3 — palpites (Postgres real + HTTP)', (
     });
     expect(res.statusCode).toBe(200);
     expect((res.json() as Record<string, any>).created).toBe(true);
-    const rows = await pool.query(
+    const rows = await queryWithDeadlockRetry(pool,
       'SELECT COUNT(*) AS n FROM bolao_predictions WHERE match_id = $1',
       [matchIds.m1],
     );
