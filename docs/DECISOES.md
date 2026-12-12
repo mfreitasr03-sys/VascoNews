@@ -2309,3 +2309,40 @@ comportamento de produto mudou):
   concorrência, sem retry. Agora repete até 3× em 40P01/40001 — a
   transação abortada sofreu rollback inteiro, repetir é idempotente
   (`src/bolao/score.ts`).
+
+## Não-bloqueantes das auditorias #57/#58 resolvidos (2026-12-11)
+
+Pedido do Marlon ("resolva os não bloqueantes"):
+
+- **Timing do `ingest-async`**: a asserção `< 300 ms` de parede
+  oscilava sob carga extrema (459 ms numa VM saturada, rota correta).
+  O teste agora prende a ingestão mockada num gate que só ele libera
+  e exige a resposta 202 com a ingestão ainda presa — se a rota
+  voltar a ser síncrona, a resposta nunca volta e o teste falha.
+  Determinístico, sem relógio, sem enfraquecer a prova.
+- **Mensagem do `global-setup`**: incluía `String(err)` da conexão.
+  Agora só o código do erro (validado por formato) entra na mensagem
+  (`safeConnectionErrorDetail`); URL/senha nunca aparecem, mesmo se
+  o driver um dia incluir a connection string no erro. Coberto por
+  `test/global-setup.test.ts`.
+- **Radar — testes dedicados**: curadoria sem `INGEST_TOKEN` no
+  ambiente → 503 e `article_id` inexistente → 400 (criação e
+  edição, nada gravado) viraram testes permanentes em
+  `test/mercado.test.ts` (antes, só sonda de auditoria).
+- **Radar — edição com trava de linha**: `updateMovimentacao` lê,
+  valida o resultado mesclado e grava numa transação com
+  `SELECT ... FOR UPDATE`. Edições simultâneas serializam; a segunda
+  relê o estado editado e a combinação inválida é recusada pela
+  validação, não pelo CHECK. Comportamento externo inalterado.
+
+Trade-offs aceitos, registrados para não reabrir sem decisão nova:
+o alias legado `X-Vasco-News-Disclaimer` continua sendo enviado
+(remover só quando não houver consumidor do nome antigo);
+`photo_url` do Radar e o endpoint de assinatura push aceitam
+qualquer host https (só a curadoria com token grava foto, e a lista
+é aprovada pelo Marlon; restringir hosts é endurecimento futuro);
+`maxForks: 2` troca velocidade da suíte por determinismo; regra de
+robots.txt que nomeie o bot antigo (`VascoNewsBot`) não casa mais
+com o `Vasco365Bot` — inerente à troca de identidade, regras `*`
+seguem respeitadas; o skip explícito do `youtube-feeds-live` em 403
+segue como está (404/vazio/parse continuam falhando).

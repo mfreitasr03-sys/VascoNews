@@ -2,9 +2,15 @@
 // com trava contra execução dupla (lease na tabela ingest_lock +
 // reserva em memória).
 //
-// A ingestão mockada dorme 400 ms: se o endpoint fosse síncrono, a
-// resposta levaria >= 400 ms. Aqui ela deve voltar em bem menos que isso,
-// e duas chamadas simultâneas devem resultar em UMA execução (202 + 409).
+// A ingestão mockada dorme 400 ms por padrão. O teste do 202 imediato
+// NÃO mede milissegundos de parede (asserção frágil sob carga: a
+// auditoria da PR #58 viu 459 ms contra um teto de 300 ms numa VM
+// saturada, com a rota assíncrona correta): ele prende a ingestão
+// num gate que só o teste libera e exige que a resposta volte com a
+// ingestão ainda presa. Se o endpoint voltar a ser síncrono, a
+// resposta nunca volta enquanto o gate estiver fechado e o teste
+// falha — determinístico, sem depender do relógio. Duas chamadas
+// simultâneas devem resultar em UMA execução (202 + 409).
 
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 
@@ -22,9 +28,19 @@ const { fakePool, mockRunIngest, mockClassify, mockCtl } = vi.hoisted(() => {
   };
   // mockCtl.delayMs permite ao teste do aviso de meio-lease simular uma
   // rodada lenta sem mudar o comportamento dos demais testes (400 ms).
-  const mockCtl = { delayMs: 400 };
+  // mockCtl.gate, quando presente, prende a ingestão até o teste
+  // liberar (prova determinística do 202 assíncrono, sem relógio);
+  // mockCtl.finished marca que a ingestão mockada terminou.
+  const mockCtl = {
+    delayMs: 400,
+    gate: null as Promise<void> | null,
+    finished: false,
+  };
   const mockRunIngest = vi.fn(async () => {
-    await new Promise((r) => setTimeout(r, mockCtl.delayMs));
+    mockCtl.finished = false;
+    if (mockCtl.gate) await mockCtl.gate;
+    else await new Promise((r) => setTimeout(r, mockCtl.delayMs));
+    mockCtl.finished = true;
     return [
       {
         source: 'vasco-noticias',
@@ -91,15 +107,36 @@ describe('POST /ingest assíncrono + trava (PR A)', () => {
     mockClassify.mockClear();
   });
 
-  it('202 imediato: responde em bem menos que a duração da ingestão', async () => {
-    const started = Date.now();
-    const res = await app.inject({ method: 'POST', url: '/ingest', headers: HEADERS });
-    const elapsedMs = Date.now() - started;
-    expect(res.statusCode).toBe(202);
-    // A ingestão mockada leva 400 ms; a resposta tem que voltar antes
-    // dela terminar (margem folgada: < 300 ms).
-    expect(elapsedMs).toBeLessThan(300);
-    expect(mockRunIngest).toHaveBeenCalledTimes(1);
+  it('202 imediato: responde sem esperar a ingestão terminar', async () => {
+    // Gate fechado: a ingestão mockada fica presa até o teste liberar.
+    // A resposta tem que voltar com ela ainda presa — se a rota voltar
+    // a bloquear esperando a ingestão, o inject nunca resolve e o
+    // race abaixo falha (o teto de 15 s é só para declarar a falha,
+    // não uma asserção de latência: sob carga a resposta assíncrona
+    // pode demorar, mas volta; a síncrona, nunca).
+    let releaseGate!: () => void;
+    mockCtl.gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+    let res;
+    try {
+      res = await Promise.race([
+        app.inject({ method: 'POST', url: '/ingest', headers: HEADERS }),
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new Error('POST /ingest nao respondeu com a ingestao presa: rota sincrona?')),
+            15_000,
+          ),
+        ),
+      ]);
+      expect(res.statusCode).toBe(202);
+      expect(mockRunIngest).toHaveBeenCalledTimes(1);
+      // A prova: respondeu com a ingestão ainda em curso (gate fechado).
+      expect(mockCtl.finished).toBe(false);
+    } finally {
+      releaseGate();
+      mockCtl.gate = null;
+    }
     const runId = res.json().run_id as string;
     const last = await waitForRun(runId);
     expect(last.status).toBe('done');
