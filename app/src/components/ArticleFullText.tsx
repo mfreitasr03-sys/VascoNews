@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { fetchArticle } from '../api';
 import { formatFullDate } from '../lib/format';
+import { cleanArticleText } from '../lib/cleanText';
 import { ArticleAudio } from './ArticleAudio';
 
 // Matéria completa (Etapa 3.8): no detalhe do cluster, cada artigo pode ser
@@ -42,7 +43,9 @@ export function ArticleFullText({
     setState({ status: 'loading' });
     try {
       const article = await fetchArticle(articleId);
-      const fullText = article.full_text?.trim() ?? '';
+      // Limpeza de resíduo de coleta (ex.: "Veja também" + horários):
+      // vale para a exibição e para o áudio, que lê o mesmo texto.
+      const fullText = cleanArticleText(article.full_text?.trim() ?? '');
       if (fullText) {
         setState({
           status: 'full',
