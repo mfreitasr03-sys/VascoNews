@@ -18,6 +18,7 @@ import 'dotenv/config';
 import type pg from 'pg';
 import { loadConfig, type SourceConfig } from '../config.js';
 import { getPool, closePool } from '../db.js';
+import { queryWithDeadlockRetry } from '../db-retry.js';
 import { checkFeedAllowed } from '../robots.js';
 import { fetchRssFeed, type NormalizedArticle } from './rss.js';
 import { fetchYoutubeChannel } from './youtube.js';
@@ -194,9 +195,18 @@ export async function storeArticle(
   // produção as rodadas são serializadas pelo lease de ingestão e,
   // dentro de uma rodada, os itens do mesmo feed são processados em
   // sequência, então a janela não existe no caminho normal.
+  // Deadlock (40P01): os statements deste caminho são autocommit
+  // um a um (sem transação explícita), então cada um repete sozinho
+  // via queryWithDeadlockRetry — o statement abortado não gravou
+  // nada parcial. Os inserts com FK (article_categories, clusters,
+  // article_clusters) travam as linhas referenciadas e podem fechar
+  // ciclo com a retenção/inteligência apagando/revinculando em
+  // paralelo (observado no hook do fulltext, auditoria da PR #60).
+  // 23505 continua propagando para o catch abaixo (duplicata).
   const titleNorm = normalizeTitle(article.title);
   if (article.publishedAt) {
-    const { rows: samePost } = await ctx.pool.query<{ id: string }>(
+    const { rows: samePost } = await queryWithDeadlockRetry<{ id: string }>(
+      ctx.pool,
       `SELECT id FROM articles WHERE source_id = $1 AND title_norm = $2 AND published_at = $3 LIMIT 1`,
       [sourceId, titleNorm, article.publishedAt],
     );
@@ -209,7 +219,8 @@ export async function storeArticle(
   // rodada reimportaria o artigo retirado 10 min depois da retirada.
   let inserted;
   try {
-    inserted = await ctx.pool.query<{ id: string }>(
+    inserted = await queryWithDeadlockRetry<{ id: string }>(
+      ctx.pool,
       `INSERT INTO articles
          (source_id, external_id, url, url_hash, title, excerpt,
           image_url, published_at, lang, title_norm, raw, original_author,
@@ -270,7 +281,8 @@ export async function storeArticle(
   // categoria real (ver src/intelligence/run.ts).
   const categoryId = ctx.categoryIds.get(source.category) ?? ctx.categoryIds.get('outros') ?? null;
   if (categoryId) {
-    await ctx.pool.query(
+    await queryWithDeadlockRetry(
+      ctx.pool,
       'INSERT INTO article_categories (article_id, category_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
       [articleId, categoryId],
     );
@@ -289,17 +301,20 @@ export async function storeArticle(
   if (similar) {
     let clusterId = similar.clusterId;
     if (!clusterId) {
-      const created = await ctx.pool.query<{ id: string }>(
+      const created = await queryWithDeadlockRetry<{ id: string }>(
+        ctx.pool,
         `INSERT INTO clusters (representative_article_id, title) VALUES ($1,$2) RETURNING id`,
         [similar.id, similar.title],
       );
       clusterId = created.rows[0].id;
-      await ctx.pool.query(
+      await queryWithDeadlockRetry(
+        ctx.pool,
         'INSERT INTO article_clusters (article_id, cluster_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
         [similar.id, clusterId],
       );
     }
-    await ctx.pool.query(
+    await queryWithDeadlockRetry(
+      ctx.pool,
       'INSERT INTO article_clusters (article_id, cluster_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
       [articleId, clusterId],
     );
@@ -326,12 +341,14 @@ export async function createSingletonCluster(
   articleId: string,
   title: string,
 ): Promise<string> {
-  const created = await pool.query<{ id: string }>(
+  const created = await queryWithDeadlockRetry<{ id: string }>(
+    pool,
     `INSERT INTO clusters (representative_article_id, title) VALUES ($1,$2) RETURNING id`,
     [articleId, title],
   );
   const clusterId = created.rows[0].id;
-  await pool.query(
+  await queryWithDeadlockRetry(
+    pool,
     'INSERT INTO article_clusters (article_id, cluster_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
     [articleId, clusterId],
   );
@@ -357,10 +374,11 @@ export async function createSingletonClusters(
       return `($${i * 2 + 1},$${i * 2 + 2})`;
     })
     .join(',');
-  const { rows } = await pool.query<{
+  const { rows } = await queryWithDeadlockRetry<{
     id: string;
     representative_article_id: string;
   }>(
+    pool,
     `INSERT INTO clusters (representative_article_id, title)
      VALUES ${values} RETURNING id, representative_article_id`,
     params,
@@ -372,7 +390,8 @@ export async function createSingletonClusters(
       return `($${i * 2 + 1},$${i * 2 + 2})`;
     })
     .join(',');
-  await pool.query(
+  await queryWithDeadlockRetry(
+    pool,
     `INSERT INTO article_clusters (article_id, cluster_id) VALUES ${linkValues} ON CONFLICT DO NOTHING`,
     linkParams,
   );

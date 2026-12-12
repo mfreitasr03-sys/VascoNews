@@ -46,6 +46,7 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { setAuthVerifier } from '../src/bolao/auth.js';
 import { scoreBolaoMatch } from '../src/bolao/score.js';
+import { queryWithDeadlockRetry } from '../src/db-retry.js';
 import { openBolaoEdition, closeBolaoEdition } from '../src/bolao/editions.js';
 import { syncBolaoFerj } from '../src/bolao/sync-ferj.js';
 import type {
@@ -278,7 +279,12 @@ describe.skipIf(!dbAvailable)('bolão B5 — operação (Postgres real + HTTP)',
   }
 
   async function countScoring(matchId: string): Promise<number> {
-    const { rows } = await pool.query<{ n: string }>(
+    // Leitura com retry: o JOIN pode fechar ciclo de locks de
+    // tabela com o DDL das migrations de outro arquivo em paralelo
+    // (deadlock observado sob carga dupla, 2026-12-11) — mesmo
+    // padrão do ranking em produção, sem tocar na asserção.
+    const { rows } = await queryWithDeadlockRetry<{ n: string }>(
+      pool,
       `SELECT COUNT(*) AS n FROM bolao_scoring s
         JOIN bolao_predictions p ON p.id = s.prediction_id
        WHERE p.match_id = $1`,

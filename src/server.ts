@@ -13,6 +13,7 @@ import 'dotenv/config';
 import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify';
 import { loadConfig } from './config.js';
 import { getPool, closePool } from './db.js';
+import { withDeadlockRetry } from './db-retry.js';
 import { Cache } from './cache.js';
 import { loadIntelligenceConfig } from './intelligence/config.js';
 import { runIngest, type IngestStats } from './ingest/run.js';
@@ -1913,15 +1914,21 @@ async function handleBolaoRanking(request: FastifyRequest, reply: FastifyReply) 
     reply.header('X-Cache', 'HIT');
     return JSON.parse(cached) as unknown;
   }
-  const { rows } = await pool.query<{
-    user_id: string;
-    display_name: string;
-    points_total: number;
-    points_score: number;
-    points_winner: number;
-    scored_predictions: number;
-    position: number;
-  }>(
+  // Leitura pura: deadlock transitório (ex.: DDL/escrita concorrente
+  // fechando ciclo de locks de tabela) repete a consulta em vez de
+  // virar 500 — observado uma vez sob carga no bolao-b5 (auditoria
+  // da PR #60). Tentativas curtas: é caminho de leitura público.
+  const { rows } = await withDeadlockRetry(
+    () =>
+      pool.query<{
+        user_id: string;
+        display_name: string;
+        points_total: number;
+        points_score: number;
+        points_winner: number;
+        scored_predictions: number;
+        position: number;
+      }>(
     // RANK() sobre os três critérios de desempate: empate total
     // repete a posição (ex aequo). O ORDER BY final só estabiliza a
     // exibição (user_id ASC) — não decide posição nem desempata.
@@ -1955,7 +1962,9 @@ async function handleBolaoRanking(request: FastifyRequest, reply: FastifyReply) 
       ORDER BY points_total DESC, points_score DESC,
                points_winner DESC, user_id ASC
       LIMIT $2`,
-    [editionId, limit],
+        [editionId, limit],
+      ),
+    { attempts: 5, baseDelayMs: 25, maxDelayMs: 500 },
   );
   const body = {
     edition_id: editionId,

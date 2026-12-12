@@ -20,6 +20,7 @@ import 'dotenv/config';
 import { createHash } from 'node:crypto';
 import { loadConfig } from '../config.js';
 import { getPool, closePool } from '../db.js';
+import { withDeadlockRetry } from '../db-retry.js';
 import { loadIntelligenceConfig } from './config.js';
 import { scoreRelevance, contentHash, isFeedVisible } from './relevance.js';
 import { classifyCategories } from './categories.js';
@@ -323,6 +324,19 @@ function finishWithRules(
 }
 
 async function runClustering(
+  pool: ReturnType<typeof getPool>,
+  cfg: ReturnType<typeof loadIntelligenceConfig>,
+  llm: LlmClient | null,
+): Promise<{ clusters: number; articles: number; multi: number }> {
+  // A transação que apaga e reinsere article_clusters pode fechar
+  // ciclo de locks com a ingestão inserindo vínculos em paralelo
+  // (mesma família do deadlock do fulltext, auditoria da PR #60).
+  // Repetir a rodada inteira é idempotente: relê o estado atual,
+  // os resumos vêm do cache e o resultado final é o mesmo.
+  return withDeadlockRetry(() => runClusteringOnce(pool, cfg, llm));
+}
+
+async function runClusteringOnce(
   pool: ReturnType<typeof getPool>,
   cfg: ReturnType<typeof loadIntelligenceConfig>,
   llm: LlmClient | null,
